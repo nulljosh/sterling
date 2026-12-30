@@ -25,5 +25,6 @@ void fragment() {
 	ALBEDO = COLOR.rgb;
 	METALLIC = 0.35;
 	ROUGHNESS = 0.3;
-	EMISSION = COLOR.rgb * 0.12;
+	float twinkle = pow(max(sin(TIME * 2.0 + NODE_POSITION_WORLD.x + VERTEX.x * 3.0 + dot(floor(INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xz, vec2(12.9, 78.2))), 0.0), 40.0);
+	EMISSION = COLOR.rgb * 0.12 + vec3(twinkle * 0.9);
 }

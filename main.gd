@@ -23,6 +23,12 @@ var time_left := 90.0
 var best := 0
 static var seen_splash := false
 var overlay: CanvasLayer
+var wake: CPUParticles3D
+var popup: Label
+var popup_left := 0.0
+var sounds := {}
+var mouse_turn := 0.0
+var air := 0.0
 var held := {}  # scripted input for --test and --shot
 
 func _ready() -> void:
@@ -32,6 +38,16 @@ func _ready() -> void:
 	_gems()
 	_hoops()
 	_ui()
+	sounds = {"gem": _tone(880, 1320, 0.18), "hoop": _tone(520, 1560, 0.4), "splash": _tone(180, 60, 0.22)}
+	wake = burst.duplicate()
+	wake.one_shot = false
+	wake.explosiveness = 0.0
+	wake.amount = 40
+	wake.lifetime = 0.6
+	wake.initial_velocity_min = 1.0
+	wake.initial_velocity_max = 4.0
+	wake.emitting = false
+	add_child(wake)
 	var f := FileAccess.open("user://best", FileAccess.READ)
 	if f:
 		best = f.get_32()
@@ -87,6 +103,10 @@ func _world() -> void:
 	env.ambient_light_energy = 0.6
 	env.fog_light_color = Color("8a5a08")
 	env.fog_density = 0.05
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.glow_enabled = true
+	env.glow_intensity = 0.5
+	env.glow_hdr_threshold = 0.95
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
@@ -250,13 +270,24 @@ func _ui() -> void:
 	hud.add_theme_constant_override("outline_size", 8)
 	hud.add_theme_color_override("font_outline_color", Color.BLACK)
 	layer.add_child(hud)
+	popup = Label.new()
+	popup.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	popup.offset_top = 150
+	popup.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	popup.add_theme_font_size_override("font_size", 48)
+	popup.add_theme_color_override("font_color", Color("ffd54a"))
+	popup.add_theme_constant_override("outline_size", 10)
+	popup.add_theme_color_override("font_outline_color", Color.BLACK)
+	layer.add_child(popup)
 
 # A full-screen card: title, text and buttons. The game waits while it shows.
 func _card(title: String, text: String, buttons: Array) -> void:
 	if overlay:
 		overlay.queue_free()
 	set_physics_process(false)
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	hud.visible = false
+	popup.text = ""
 	overlay = CanvasLayer.new()
 	overlay.layer = 2
 	add_child(overlay)
@@ -306,17 +337,48 @@ func _first_play() -> void:
 		_play()
 
 func _how_to() -> void:
-	_card("", "Swim in your gold. You have 90 seconds.\n\nW swim    A / D turn\nSpace up    Shift dive    E boost\n\nGrab gems for +2 seconds.\nLeap out through a blue hoop for +6 seconds.\n\nEsc opens the menu.", [["Start", _play]])
+	_card("", "Swim in your gold. You have 90 seconds.\n\nMouse or A / D steer    W swim\nSpace up    Shift dive    Click or E boost\n\nGrab gems for +2 seconds.\nLeap out through a blue hoop for +6 seconds.\n\nEsc opens the menu.", [["Start", _play]])
 
 func _play() -> void:
 	overlay.queue_free()
 	overlay = null
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	hud.visible = true
 	set_physics_process(true)
 
 func _unhandled_key_input(e: InputEvent) -> void:
 	if e.pressed and e.keycode == KEY_ESCAPE and not overlay:
 		_card("Paused", "", [["Resume", _play], ["How to play", _how_to], ["Quit", get_tree().quit]])
+
+# A short swept tone, made in code so there are no sound files.
+func _tone(from: float, to: float, secs: float) -> AudioStreamPlayer:
+	var rate := 22050
+	var n := int(rate * secs)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	var phase := 0.0
+	for i in n:
+		var k := float(i) / n
+		phase += TAU * lerpf(from, to, k) / rate
+		data.encode_s16(i * 2, int(sin(phase) * (1.0 - k) * minf(k * 40.0, 1.0) * 9000.0))
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = rate
+	wav.data = data
+	var p := AudioStreamPlayer.new()
+	p.stream = wav
+	add_child(p)
+	return p
+
+func _say(text: String, sound := "") -> void:
+	popup.text = text
+	popup_left = 1.2
+	if sound != "":
+		sounds[sound].play()
+
+func _input(e: InputEvent) -> void:
+	if e is InputEventMouseMotion and not overlay:
+		mouse_turn -= e.relative.x * 0.004
 
 func _down(keys: Array) -> bool:
 	for k in keys:
@@ -332,6 +394,9 @@ func _physics_process(dt: float) -> void:
 
 func _step(dt: float) -> void:
 	if time_left <= 0.0:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		popup.text = ""
+		wake.emitting = false
 		if score > best:
 			best = score
 			var f := FileAccess.open("user://best", FileAccess.WRITE)
@@ -342,22 +407,29 @@ func _step(dt: float) -> void:
 		return
 	t += dt
 	time_left -= dt
-	var turn := _axis([KEY_A, KEY_LEFT], [KEY_D, KEY_RIGHT]) * 2.4 * dt
+	var turn := _axis([KEY_A, KEY_LEFT], [KEY_D, KEY_RIGHT]) * 2.4 * dt + mouse_turn
+	mouse_turn = 0.0
 	var drive := _axis([KEY_W, KEY_UP], [KEY_S, KEY_DOWN])
 	var lift := _axis([KEY_SPACE], [KEY_SHIFT])
-	var boost := 1.8 if _down([KEY_E]) else 1.0
+	var boost := 1.8 if _down([KEY_E]) or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) else 1.0
 	yaw += turn
 	vel = vel.rotated(Vector3.UP, turn)
 	var fwd := Vector3.FORWARD.rotated(Vector3.UP, yaw)
 	var inside := duck.position.y < 0.0
 	if inside:
 		vel += (fwd * drive * 28.0 + Vector3.UP * lift * 34.0) * boost * dt
+		if drive == 0.0 and lift == 0.0 and duck.position.y < -0.4:
+			vel.y += 14.0 * dt
 		vel *= pow(0.07, dt)
 	else:
 		vel += fwd * drive * 6.0 * dt
 		vel.y -= 22.0 * dt
 	var speed := vel.length()
 	var p := duck.position + vel * dt
+	if absf(p.x) > HALF - 1.5:
+		vel.x *= -0.7
+	if absf(p.z) > HALF - 1.5:
+		vel.z *= -0.7
 	p.x = clampf(p.x, -HALF + 1.5, HALF - 1.5)
 	p.z = clampf(p.z, -HALF + 1.5, HALF - 1.5)
 	if p.y < -DEPTH + 1.0:
@@ -367,18 +439,31 @@ func _step(dt: float) -> void:
 	if inside != (p.y < 0.0):
 		if not inside:
 			score += int(speed * 10.0) * combo
+			if air > 0.7:
+				var bonus := int(air * 300.0) * combo
+				score += bonus
+				_say("BIG AIR +%d" % bonus)
 		elif speed > 8.0:
+			vel.y *= 1.2
 			combo = mini(9, combo + 1)
 			combo_left = 5.0
 		_splash(p)
+		sounds["splash"].play()
+	air = air + dt if p.y > 0.0 else 0.0
+	wake.position = p
+	wake.emitting = speed > 9.0 and p.y < 0.5
+	popup_left -= dt
+	popup.modulate.a = clampf(popup_left * 2.0, 0.0, 1.0)
+	cam.fov = lerpf(cam.fov, 68.0 + minf(speed, 24.0) * 0.8, minf(1.0, 4.0 * dt))
 	var pitch := clampf(atan2(vel.y, Vector2(vel.x, vel.z).length()), -1.2, 1.2) if speed > 1.0 else 0.0
-	duck.rotation = Vector3(lerp_angle(duck.rotation.x, pitch, minf(1.0, 8.0 * dt)), yaw, sin(t * 9.0) * 0.06)
+	duck.rotation = Vector3(lerp_angle(duck.rotation.x, pitch, minf(1.0, 8.0 * dt)), yaw, lerpf(duck.rotation.z, clampf(turn / dt * 0.18, -0.6, 0.6) + sin(t * 9.0) * 0.06, minf(1.0, 8.0 * dt)))
 	combo_left -= dt
 	if combo_left <= 0.0:
 		combo = 1
 	for g in gems:
 		g.rotate_y(2.0 * dt)
 		if g.position.distance_to(p) < 1.8:
+			_say("GEM +%d" % (500 * combo), "gem")
 			score += 500 * combo
 			combo = mini(9, combo + 1)
 			combo_left = 5.0
@@ -388,6 +473,7 @@ func _step(dt: float) -> void:
 
 	for h in hoops:
 		if h.position.distance_to(p) < 1.9:
+			_say("HOOP +%d" % (1000 * combo), "hoop")
 			score += 1000 * combo
 			combo = mini(9, combo + 1)
 			combo_left = 5.0
@@ -408,7 +494,7 @@ func _step(dt: float) -> void:
 	coin_mat.set_shader_parameter("splash_age", splash_age)
 	hud.text = "$%d%s   %ds" % [score, "   x%d" % combo if combo > 1 else "", ceili(time_left)]
 	if t < 10.0:
-		hud.text += "\nW swim, A/D turn, Space up, Shift dive, E boost. Leap through hoops!"
+		hud.text += "\nW swim, mouse steers, Space up, Shift dive, click to boost."
 
 func _splash(at: Vector3) -> void:
 	splash_age = 0.0
