@@ -1,0 +1,177 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Florin</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#14101f}canvas{display:block;width:100%;height:100%;touch-action:none}</style>
+<canvas id="c" aria-label="Florin the otter swims in a vault of gold coins"></canvas>
+<script>
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const W = 3600, DEEP = 1000, AIR = 1000, STEP = 22;
+const rnd = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+const p = { x: 400, y: -60, vx: 0, vy: 0, a: 0, in: false };
+let score = 0, combo = 1, comboT = 0, t = 0, shake = 0;
+const keys = {}; let pointer = null;
+const coins = [], loose = [];
+for (let y = 10; y < DEEP; y += STEP)
+  for (let x = 0; x < W; x += STEP) {
+    const hx = x + rnd(-8, 8), hy = y + rnd(-7, 7);
+    coins.push({ hx, hy, x: hx, y: hy, vx: 0, vy: 0, s: Math.random() * 3 | 0 });
+  }
+const cols = Math.ceil(W / STEP);
+const newGem = () => ({ x: rnd(60, W - 60), y: rnd(150, DEEP - 40), hue: rnd(0, 360) });
+const gems = Array.from({ length: 24 }, newGem);
+
+function gain(n) { score += n * combo; }
+function splash(x, power) {
+  const n = clamp(power * 3 | 0, 6, 70);
+  for (let i = 0; i < n; i++)
+    loose.push({ x: x + rnd(-30, 30), y: -4, vx: rnd(-power, power) * .5, vy: -rnd(2, power + 2), life: rnd(50, 110), s: i % 3 });
+  shake = Math.min(14, power);
+}
+
+function update() {
+  t++;
+  let ix = (keys.ArrowRight || keys.d ? 1 : 0) - (keys.ArrowLeft || keys.a ? 1 : 0);
+  let iy = (keys.ArrowDown || keys.s ? 1 : 0) - (keys.ArrowUp || keys.w ? 1 : 0);
+  if (pointer) {
+    const dx = pointer.x - (p.x - cam.x) * cam.z, dy = pointer.y - (p.y - cam.y) * cam.z;
+    const d = Math.hypot(dx, dy);
+    if (d > 20) { ix = dx / d; iy = dy / d; }
+  }
+  const boost = keys[' '] || keys.boost;
+  const inside = p.y > 0;
+  if (inside) {
+    const acc = boost ? 1.1 : .6;
+    p.vx = (p.vx + ix * acc) * .94; p.vy = (p.vy + iy * acc) * .94;
+  } else {
+    p.vx = (p.vx + ix * .12) * .995; p.vy += .45 + iy * .1;
+  }
+  const speed = Math.hypot(p.vx, p.vy);
+  p.x = clamp(p.x + p.vx, 30, W - 30); p.y = clamp(p.y + p.vy, -AIR + 30, DEEP - 30);
+  if (p.x <= 30 || p.x >= W - 30) p.vx *= -.5;
+  if (p.y >= DEEP - 30) p.vy = Math.min(0, p.vy);
+  if (inside !== p.y > 0) {
+    if (inside) { if (speed > 7) { combo = Math.min(9, combo + 1); comboT = 240; } }
+    else { gain(Math.round(speed * 10)); }
+    splash(p.x, speed);
+  }
+  p.in = p.y > 0;
+  if (speed > .5) p.a = Math.atan2(p.vy, p.vx);
+  if (comboT > 0 && --comboT === 0) combo = 1;
+  if (p.in && speed > 2 && t % 6 === 0) gain(1);
+
+  // Coins near the otter get shoved, then spring home. Only nearby rows and columns are touched.
+  const R = 70;
+  for (const c of coins) {
+    const dx = c.x - p.x, dy = c.y - p.y;
+    if (dx < R && dx > -R && dy < R && dy > -R) {
+      const d = Math.hypot(dx, dy) || 1;
+      if (d < R) { const f = (R - d) / R * (1 + speed * .25); c.vx += dx / d * f; c.vy += dy / d * f; }
+    }
+    // ponytail: scans all ~7500 coins each frame; bucket by row if a phone struggles
+    if (c.vx || c.vy || c.x !== c.hx || c.y !== c.hy) {
+      c.vx = (c.vx + (c.hx - c.x) * .03) * .86; c.vy = (c.vy + (c.hy - c.y) * .03) * .86;
+      c.x += c.vx; c.y += c.vy;
+      if (Math.abs(c.x - c.hx) + Math.abs(c.y - c.hy) + Math.abs(c.vx) + Math.abs(c.vy) < .1) { c.x = c.hx; c.y = c.hy; c.vx = c.vy = 0; }
+    }
+  }
+  for (let i = loose.length - 1; i >= 0; i--) {
+    const c = loose[i];
+    c.vy += .4; c.x += c.vx; c.y += c.vy;
+    if (--c.life < 0 || (c.y > 8 && c.vy > 0)) loose.splice(i, 1);
+  }
+  for (let i = 0; i < gems.length; i++)
+    if (Math.hypot(gems[i].x - p.x, gems[i].y - p.y) < 42) {
+      gain(500); combo = Math.min(9, combo + 1); comboT = 240;
+      splash(p.x, 6); gems[i] = newGem();
+    }
+  shake *= .85;
+}
+
+const sprites = ['#ffd54a', '#f2b824', '#e09a12'].map(col => {
+  const s = document.createElement('canvas'); s.width = s.height = 40;
+  const q = s.getContext('2d');
+  q.fillStyle = '#8a5a08'; q.beginPath(); q.ellipse(20, 20, 19, 17, 0, 0, 7); q.fill();
+  q.fillStyle = col; q.beginPath(); q.ellipse(20, 19, 17, 15, 0, 0, 7); q.fill();
+  q.strokeStyle = '#fff0b0'; q.lineWidth = 2; q.beginPath(); q.ellipse(20, 19, 11, 9, 0, 0, 7); q.stroke();
+  return s;
+});
+
+function oval(x, y, rx, ry, col, a = 0) { g.fillStyle = col; g.beginPath(); g.ellipse(x, y, rx, ry, a, 0, 7); g.fill(); }
+function otter() {
+  g.save(); g.translate(p.x, p.y); g.rotate(p.a); if (Math.abs(p.a) > Math.PI / 2) g.scale(1, -1);
+  const kick = Math.sin(t * .3) * 8;
+  g.strokeStyle = '#6b4127'; g.lineCap = 'round'; g.lineWidth = 14;
+  g.beginPath(); g.moveTo(-28, 2); g.quadraticCurveTo(-52, 4 - kick, -70, kick); g.stroke();
+  oval(-5, 0, 34, 19, '#85522f'); oval(0, 7, 26, 10, '#d9b78e');
+  oval(31, -5, 19, 17, '#85522f'); oval(27, -20, 5, 5, '#6b4127');
+  oval(42, 1, 10, 8, '#e6cba6'); oval(50, -2, 4, 3, '#2b1b12');
+  oval(36, -11, 8, 7, '#d8453c'); oval(36, -11, 5, 4, '#bfefff'); oval(38, -11, 2, 2, '#111');
+  g.strokeStyle = '#d8453c'; g.lineWidth = 3; g.beginPath(); g.moveTo(29, -11); g.lineTo(14, -8); g.stroke();
+  oval(10, 17 - kick * .3, 11, 5, '#6b4127', .5);
+  g.restore();
+}
+
+const cam = { x: 0, y: -400, z: 1 };
+function draw() {
+  const vw = cv.width, vh = cv.height;
+  cam.z = Math.max(vw / 1200, vh / 900);
+  const w = vw / cam.z, h = vh / cam.z;
+  cam.x += (clamp(p.x - w / 2, 0, Math.max(0, W - w)) - cam.x) * .12;
+  cam.y += (clamp(p.y - h / 2, -AIR, DEEP - h) - cam.y) * .12;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.fillStyle = '#1d1730'; g.fillRect(0, 0, vw, vh);
+  g.setTransform(cam.z, 0, 0, cam.z, (-cam.x + rnd(-shake, shake) / 2) * cam.z, (-cam.y + rnd(-shake, shake) / 2) * cam.z);
+  g.fillStyle = '#2a2244';
+  for (let x = 100; x < W; x += 400) g.fillRect(x, -AIR, 90, AIR);
+  g.fillStyle = '#9a6508'; g.fillRect(-20, 0, W + 40, DEEP + 40);
+  const r0 = Math.max(0, (cam.y - 40) / STEP | 0), r1 = Math.max(0, (cam.y + h + 40) / STEP | 0);
+  const c0 = Math.max(0, (cam.x - 40) / STEP | 0), c1 = Math.min(cols - 1, (cam.x + w + 40) / STEP | 0);
+  for (let r = r0; r <= r1; r++) for (let i = c0; i <= c1; i++) {
+    const c = coins[r * cols + i];
+    if (c) g.drawImage(sprites[c.s], c.x - 15, c.y - 15, 30, 30);
+  }
+  for (const gem of gems) {
+    const glow = 3 + Math.sin(t * .1 + gem.x) * 3;
+    g.fillStyle = `hsl(${gem.hue} 85% 60%)`; g.strokeStyle = '#fff'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(gem.x, gem.y - 18 - glow); g.lineTo(gem.x + 15, gem.y); g.lineTo(gem.x, gem.y + 18); g.lineTo(gem.x - 15, gem.y); g.closePath(); g.fill(); g.stroke();
+  }
+  otter();
+  for (const c of loose) g.drawImage(sprites[c.s], c.x - 11, c.y - 11, 22, 22);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  const k = Math.max(.6, Math.min(vw / 900, 2));
+  g.fillStyle = '#fff'; g.font = `bold ${30 * k}px system-ui`; g.fillText('$' + score.toLocaleString(), 20, 44 * k);
+  if (combo > 1) { g.fillStyle = '#ffd54a'; g.fillText('x' + combo, 20, 80 * k); }
+  if (t < 420) { g.fillStyle = '#fff'; g.font = `${18 * k}px system-ui`; g.textAlign = 'center'; g.fillText('Arrows or hold to swim. Space to boost. Leap out, dive back, find gems.', vw / 2, vh - 30, vw - 30); g.textAlign = 'left'; }
+}
+
+function size() { const d = Math.min(devicePixelRatio || 1, 2); cv.width = innerWidth * d; cv.height = innerHeight * d; }
+addEventListener('resize', size); size();
+const key = e => e.key.length === 1 ? e.key.toLowerCase() : e.key;
+addEventListener('keydown', e => { keys[key(e)] = true; if (e.key.startsWith('Arrow') || e.key === ' ') e.preventDefault(); });
+addEventListener('keyup', e => keys[key(e)] = false);
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; pointer = null; });
+const at = e => ({ x: e.clientX * cv.width / innerWidth, y: e.clientY * cv.height / innerHeight });
+cv.addEventListener('pointerdown', e => { if (pointer) keys.boost = true; pointer = at(e); });
+cv.addEventListener('pointermove', e => { if (pointer) pointer = at(e); });
+for (const ev of ['pointerup', 'pointercancel']) cv.addEventListener(ev, () => { pointer = null; keys.boost = false; });
+
+// ?test runs a scripted swim and reports in the title. ?shot freezes a mid-dive frame for screenshots.
+const q = location.search;
+if (q === '?test' || q === '?shot') {
+  const run = (k, n) => { for (const x in keys) keys[x] = false; for (const x of k) keys[x] = true; for (let i = 0; i < n; i++) { update(); draw(); } };
+  run(['ArrowDown', 'ArrowRight'], 60); const dived = p.y > 100, earned = score > 0;
+  let leapt = false; for (let i = 0; i < 100 && !leapt; i++) { run(['ArrowUp', ' '], 1); leapt = p.y < 0; }
+  run(['ArrowDown', 'ArrowRight'], q === '?shot' ? 22 : 90);
+  if (q === '?shot') document.documentElement.textContent = cv.toDataURL();
+  if (q === '?test') document.title = dived && earned && leapt && p.y > 0 ? 'PASS' : `FAIL ${dived} ${earned} ${leapt} ${p.y}`;
+} else {
+  let last = performance.now(), acc = 0;
+  requestAnimationFrame(function loop(now) {
+    acc += Math.min(100, now - last); last = now;
+    while (acc >= 1000 / 60) { update(); acc -= 1000 / 60; }
+    draw(); requestAnimationFrame(loop);
+  });
+}
+</script>
