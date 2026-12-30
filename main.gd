@@ -29,6 +29,11 @@ var popup_left := 0.0
 var sounds := {}
 var mouse_turn := 0.0
 var air := 0.0
+var rush := 0.0  # seconds of Gold Rush left
+var rushed := false  # one Gold Rush per combo chain
+var shake := 0.0
+var wings: Array[MeshInstance3D] = []
+var shadow: MeshInstance3D
 # Captions that show up as the fortune grows.
 const GAGS := [
 	[0, "Life goal: be a cartoon duck."],
@@ -122,6 +127,15 @@ func _world() -> void:
 	env.fog_light_color = Color("8a5a08")
 	env.fog_density = 0.05
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	# Never drawn: it is only there so the gold has something to reflect.
+	var warm := ProceduralSkyMaterial.new()
+	warm.sky_top_color = Color("d9c48a")
+	warm.sky_horizon_color = Color("e09a30")
+	warm.ground_horizon_color = Color("c77a10")
+	warm.ground_bottom_color = Color("5a3606")
+	env.sky = Sky.new()
+	env.sky.sky_material = warm
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.glow_enabled = true
 	env.glow_intensity = 0.5
 	env.glow_hdr_threshold = 0.95
@@ -159,21 +173,32 @@ func _coins() -> void:
 		for j in 25:
 			for k in 6:
 				spots.append(Vector3(-HALF + 1 + i * 2.4, -2.4 - k * 2.4, -HALF + 1 + j * 2.4) + Vector3(randf() - 0.5, randf() - 0.5, randf() - 0.5) * 1.6)
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.use_colors = true
-	mm.mesh = _cyl(0.5, 0.13, 18)
-	mm.instance_count = spots.size()
+	# A 4 by 4 grid of chunks, so coins off screen are not drawn.
+	var chunks := {}
+	for s in spots:
+		var key := Vector2i(clampi(int((s.x + HALF) / (HALF / 2)), 0, 3), clampi(int((s.z + HALF) / (HALF / 2)), 0, 3))
+		if not chunks.has(key):
+			chunks[key] = []
+		chunks[key].append(s)
+	var coin_mesh := _cyl(0.5, 0.13, 12)
 	var golds := [Color("ffd54a"), Color("f2b824"), Color("e09a12")]
-	for i in spots.size():
-		var tilt := 0.5 if spots[i].y > -1.5 else 1.5
-		var b := Basis.from_euler(Vector3(randf_range(-tilt, tilt), randf() * TAU, randf_range(-tilt, tilt)))
-		mm.set_instance_transform(i, Transform3D(b, spots[i]))
-		mm.set_instance_color(i, golds[randi() % 3])
-	var n := MultiMeshInstance3D.new()
-	n.multimesh = mm
-	n.material_override = coin_mat
-	add_child(n)
+	for key in chunks:
+		var list: Array = chunks[key]
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true
+		mm.mesh = coin_mesh
+		mm.instance_count = list.size()
+		for i in list.size():
+			var tilt := 0.5 if list[i].y > -1.5 else 1.5
+			var b := Basis.from_euler(Vector3(randf_range(-tilt, tilt), randf() * TAU, randf_range(-tilt, tilt)))
+			mm.set_instance_transform(i, Transform3D(b, list[i]))
+			mm.set_instance_color(i, golds[randi() % 3])
+		var n := MultiMeshInstance3D.new()
+		n.multimesh = mm
+		n.material_override = coin_mat
+		n.extra_cull_margin = 3.0
+		add_child(n)
 
 	burst = CPUParticles3D.new()
 	burst.emitting = false
@@ -231,10 +256,16 @@ func _duck() -> void:
 	_part(duck, _cyl(0.42, 0.95), Vector3(0, 1.92, -0.82), plum)
 	_part(duck, _cyl(0.435, 0.16), Vector3(0, 1.55, -0.82), gold)
 	for x in [-0.68, 0.68]:
-		_part(duck, ball, Vector3(x, 0.05, 0.05), grey, Vector3(0.3, 0.6, 1.1))  # wings
+		wings.append(_part(duck, ball, Vector3(x, 0.05, 0.05), grey, Vector3(0.3, 0.6, 1.1)))
 		_part(duck, ball, Vector3(x * 0.55, -0.6, 0.55), bill, Vector3(0.35, 0.12, 0.6))  # feet
 	_part(duck, _cyl(0.06, 1.7, 8), Vector3(0.95, -0.1, -0.45), wood, Vector3.ONE, Vector3(0.55, 0, 0))  # cane
 	_part(duck, ball, Vector3(0.95, 0.63, -0.0), gold, Vector3.ONE * 0.24)
+
+	var dark := _mat(Color(0.1, 0.05, 0.0, 0.55))
+	dark.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	dark.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	shadow = _part(self, _cyl(0.9, 0.02), Vector3.ZERO, dark)  # shows where a leap will land
+	shadow.visible = false
 
 	cam = Camera3D.new()
 	cam.fov = 70
@@ -453,6 +484,54 @@ func _input(e: InputEvent) -> void:
 	elif e is InputEventMouseMotion and not overlay:
 		mouse_turn -= e.relative.x * 0.004
 
+# Points count double during a Gold Rush.
+func _pay(points: int) -> int:
+	var paid := points * (2 if rush > 0.0 else 1)
+	score += paid
+	return paid
+
+func _bump() -> void:
+	combo = mini(9, combo + 1)
+	combo_left = 5.0
+	if combo >= 5 and not rushed:
+		rushed = true
+		rush = 8.0
+		_say("GOLD RUSH!", "hoop")
+		popup_left = 1.8
+
+func _squash(size: Vector3) -> void:
+	var tw := duck.create_tween()
+	tw.tween_property(duck, "scale", size, 0.07)
+	tw.tween_property(duck, "scale", Vector3.ONE, 0.3).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+func _buzz(ms: int) -> void:
+	if touch:
+		Input.vibrate_handheld(ms)
+
+# A steep landing is a clean dive; a flat one is a belly flop.
+func _land(speed: float) -> void:
+	var steep := -vel.y / maxf(speed, 0.001)
+	var paid := _pay(int(speed * 10.0) * combo)
+	var big := ""
+	if air > 0.7:
+		paid = _pay(int(air * 300.0) * combo)
+		big = "BIG AIR +%d" % paid
+	if steep > 0.6:
+		vel *= 1.2
+		_squash(Vector3(0.75, 0.8, 1.35))
+		_say("CLEAN! " + big if big != "" else "CLEAN DIVE", "gem")
+		_bump()
+	elif steep < 0.25:
+		vel *= 0.4
+		combo = 1
+		rushed = false
+		shake = 0.5
+		_buzz(60)
+		_squash(Vector3(1.35, 0.65, 0.9))
+		_say("BELLY FLOP")
+	elif big != "":
+		_say(big)
+
 func _down(keys: Array) -> bool:
 	for k in keys:
 		if held.has(k) or Input.is_physical_key_pressed(k):
@@ -510,12 +589,13 @@ func _step(dt: float) -> void:
 	var inside := duck.position.y < 0.0
 	if inside:
 		vel += (fwd * drive * 28.0 + Vector3.UP * lift * 34.0) * boost * dt
-		if drive == 0.0 and lift == 0.0 and duck.position.y < -0.4:
-			vel.y += 14.0 * dt
+		# Float up when left alone. Phones always swim forward, so they float too.
+		if lift == 0.0 and (drive == 0.0 or touch) and duck.position.y < -0.2:
+			vel.y += 16.0 * dt
 		vel *= pow(0.07, dt)
 	else:
 		vel += fwd * drive * 6.0 * dt
-		vel.y -= 22.0 * dt
+		vel.y -= (22.0 + (20.0 if lift < 0.0 else 0.0)) * dt
 	var speed := vel.length()
 	var p := duck.position + vel * dt
 	if absf(p.x) > HALF - 1.5:
@@ -529,16 +609,10 @@ func _step(dt: float) -> void:
 		vel.y = 0.0
 	duck.position = p
 	if inside != (p.y < 0.0):
-		if not inside:
-			score += int(speed * 10.0) * combo
-			if air > 0.7:
-				var bonus := int(air * 300.0) * combo
-				score += bonus
-				_say("BIG AIR +%d" % bonus)
-		elif speed > 8.0:
-			vel.y *= 1.2
-			combo = mini(9, combo + 1)
-			combo_left = 5.0
+		if inside:
+			_squash(Vector3(0.85, 1.1, 1.2))
+		elif air > 0.3:
+			_land(speed)
 		_splash(p)
 		sounds["splash"].play()
 	air = air + dt if p.y > 0.0 else 0.0
@@ -556,28 +630,40 @@ func _step(dt: float) -> void:
 	combo_left -= dt
 	if combo_left <= 0.0:
 		combo = 1
+		rushed = false
+	rush = maxf(rush - dt, 0.0)
+	env.ambient_light_energy = 0.6 + (0.5 + sin(t * 12.0) * 0.15 if rush > 0.0 else 0.0)
+	for i in wings.size():
+		var beat := sin(t * (22.0 if p.y > 0.0 else 9.0)) * (0.7 if p.y > 0.0 else 0.15)
+		wings[i].rotation.z = beat * (1.0 if i == 0 else -1.0)
+	shadow.visible = p.y > 0.6
+	shadow.position = Vector3(p.x, 0.35, p.z)
+	shake = maxf(shake - dt * 1.6, 0.0)
+	cam.h_offset = randf_range(-shake, shake)
+	cam.v_offset = randf_range(-shake, shake)
 	for g in gems:
 		g.rotate_y(2.0 * dt)
+		if rush > 0.0 and g.position.distance_to(p) < 8.0:
+			g.position = g.position.move_toward(p, 12.0 * dt)
 		if g.position.distance_to(p) < 1.8:
-			_say("GEM +%d" % (500 * combo), "gem")
-			score += 500 * combo
-			combo = mini(9, combo + 1)
-			combo_left = 5.0
+			sounds["gem"].pitch_scale = 1.0 + combo * 0.08
+			_say("GEM +%d" % _pay(500 * combo), "gem")
+			_bump()
 			_splash(g.position)
 			time_left += 2.0
 			_place(g)
 
 	for h in hoops:
 		if h.position.distance_to(p) < 1.9:
-			_say("HOOP +%d" % (1000 * combo), "hoop")
-			score += 1000 * combo
-			combo = mini(9, combo + 1)
-			combo_left = 5.0
+			sounds["hoop"].pitch_scale = 1.0 + combo * 0.08
+			_say("HOOP +%d" % _pay(1000 * combo), "hoop")
+			_buzz(30)
+			_bump()
 			time_left += 6.0
 			_splash(h.position)
 			_move_hoop(h)
 
-	var want := p - fwd * 8.0 + Vector3(0, 3.5, 0)
+	var want := p - fwd * 8.0 + Vector3(0, 4.4, 0)
 	want.x = clampf(want.x, -HALF + 1.0, HALF - 1.0)
 	want.z = clampf(want.z, -HALF + 1.0, HALF - 1.0)
 	want.y = maxf(want.y, -DEPTH + 2.0)
@@ -589,6 +675,8 @@ func _step(dt: float) -> void:
 	coin_mat.set_shader_parameter("eye", cam.position)
 	coin_mat.set_shader_parameter("splash_age", splash_age)
 	hud.text = "$%d%s   %ds" % [score, "   x%d" % combo if combo > 1 else "", ceili(time_left)]
+	if rush > 0.0:
+		hud.text += "   GOLD RUSH %d" % ceili(rush)
 	if t < 10.0 and not touch:
 		hud.text += "\nW swim, mouse steers, Space up, Shift dive, click to boost."
 
@@ -614,7 +702,20 @@ func _selftest() -> void:
 		leapt = leapt or duck.position.y > 1.0
 	_run([KEY_W, KEY_SHIFT], 150)
 	var back := duck.position.y < 0.0
-	print("PASS" if dived and leapt and back and score > 0 else "FAIL %s %s %s %d" % [dived, leapt, back, score])
+	# A steep landing raises the combo, a flat one costs speed.
+	combo = 1
+	air = 1.0
+	vel = Vector3(0, -10, -1)
+	_land(vel.length())
+	var clean := combo == 2
+	vel = Vector3(0, -1, -12)
+	_land(vel.length())
+	var flop := combo == 1 and vel.length() < 6.0
+	combo = 4
+	rushed = false
+	_bump()
+	var gold := rush > 0.0 and _pay(10) == 20
+	print("PASS" if dived and leapt and back and score > 0 and clean and flop and gold else "FAIL %s %s %s %d %s %s %s" % [dived, leapt, back, score, clean, flop, gold])
 	get_tree().quit()
 
 # --shot=dir saves a surface, a leap and an underwater frame.
