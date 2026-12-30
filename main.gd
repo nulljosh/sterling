@@ -29,6 +29,16 @@ var popup_left := 0.0
 var sounds := {}
 var mouse_turn := 0.0
 var air := 0.0
+# Captions that show up as the fortune grows.
+const GAGS := [
+	[0, "Life goal: be a cartoon duck."],
+	[2000, "Duck: done. Ahead of schedule."],
+	[8000, "Phase two: own people."],
+	[20000, "You now own an intern. He seems nervous."],
+	[40000, "You own his manager. She has notes."],
+	[80000, "You own everyone. Nobody will swim with you."],
+]
+var gag := 0
 var held := {}  # scripted input for --test and --shot
 
 func _ready() -> void:
@@ -453,6 +463,10 @@ func _step(dt: float) -> void:
 	wake.position = p
 	wake.emitting = speed > 9.0 and p.y < 0.5
 	popup_left -= dt
+	if popup_left <= 0.0 and gag < GAGS.size() and score >= GAGS[gag][0]:
+		_say(GAGS[gag][1])
+		popup_left = 2.5
+		gag += 1
 	popup.modulate.a = clampf(popup_left * 2.0, 0.0, 1.0)
 	cam.fov = lerpf(cam.fov, 68.0 + minf(speed, 24.0) * 0.8, minf(1.0, 4.0 * dt))
 	var pitch := clampf(atan2(vel.y, Vector2(vel.x, vel.z).length()), -1.2, 1.2) if speed > 1.0 else 0.0
