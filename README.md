@@ -1,5 +1,5 @@
-Florin the otter swims in a vault of gold. Private, just for fun.
+Sterling, a very rich duck, swims in his vault of gold. Private, just for fun.
 
-Open `index.html` in a browser. Arrows or WASD (or hold and drag) to swim, space to boost. Leap out, dive back, find gems.
+Needs Godot 4. Run `godot --path .`
 
-Check: open `index.html?test`, the tab title should read PASS.
+W swim, A/D turn, Space up, Shift dive, E boost, R restart. Leap through hoops and grab gems before time runs out.

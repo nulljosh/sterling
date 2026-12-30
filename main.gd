@@ -1,0 +1,373 @@
+extends Node3D
+# Sterling, a very rich duck, swims in his vault of gold. Everything is built in code.
+
+const HALF := 30.0   # half the room width
+const DEPTH := 16.0  # depth of the gold; the surface is y = 0
+
+var vel := Vector3.ZERO
+var yaw := 0.0
+var duck: Node3D
+var cam: Camera3D
+var env: Environment
+var coin_mat: ShaderMaterial
+var burst: CPUParticles3D
+var hud: Label
+var gems: Array[MeshInstance3D] = []
+var splash_age := 10.0
+var score := 0
+var combo := 1
+var combo_left := 0.0
+var t := 0.0
+var hoops: Array[MeshInstance3D] = []
+var time_left := 90.0
+var best := 0
+var held := {}  # scripted input for --test and --shot
+
+func _ready() -> void:
+	_world()
+	_coins()
+	_duck()
+	_gems()
+	_hoops()
+	_ui()
+	var f := FileAccess.open("user://best", FileAccess.READ)
+	if f:
+		best = f.get_32()
+	for a in OS.get_cmdline_user_args():
+		if a == "--test":
+			_selftest()
+		elif a.begins_with("--shot="):
+			_shot(a.substr(7))
+
+func _mat(c: Color, metal := 0.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = c
+	m.metallic = metal
+	m.roughness = 0.35 if metal > 0.0 else 0.8
+	return m
+
+func _part(parent: Node3D, mesh: Mesh, pos: Vector3, mat: Material, size := Vector3.ONE, rot := Vector3.ZERO) -> MeshInstance3D:
+	var n := MeshInstance3D.new()
+	n.mesh = mesh
+	n.material_override = mat
+	n.position = pos
+	n.scale = size
+	n.rotation = rot
+	parent.add_child(n)
+	return n
+
+func _cyl(r: float, h: float, sides := 16) -> CylinderMesh:
+	var m := CylinderMesh.new()
+	m.top_radius = r
+	m.bottom_radius = r
+	m.height = h
+	m.radial_segments = sides
+	m.rings = 0
+	return m
+
+func _box(s: Vector3) -> BoxMesh:
+	var m := BoxMesh.new()
+	m.size = s
+	return m
+
+func _world() -> void:
+	env = Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color("14101f")
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color("fff0d0")
+	env.ambient_light_energy = 0.6
+	env.fog_light_color = Color("8a5a08")
+	env.fog_density = 0.05
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+	var sun := DirectionalLight3D.new()
+	sun.rotation = Vector3(-1.0, 0.6, 0)
+	add_child(sun)
+	var wall := _mat(Color("2a2244"))
+	var pillar := _mat(Color("4a3b72"))
+	for i in 4:
+		var side := Node3D.new()
+		side.rotation.y = i * PI / 2
+		add_child(side)
+		_part(side, _box(Vector3(HALF * 2 + 2, DEPTH + 24, 1)), Vector3(0, (24 - DEPTH) / 2, -HALF - 0.5), wall)
+		for x in [-18, -6, 6, 18]:
+			_part(side, _cyl(1.2, 24), Vector3(x, 12, -HALF + 0.5), pillar)
+	_part(self, _box(Vector3(HALF * 2, 1, HALF * 2)), Vector3(0, -DEPTH - 0.5, 0), _mat(Color("9a6508"), 0.4))
+
+func _coins() -> void:
+	coin_mat = ShaderMaterial.new()
+	coin_mat.shader = load("res://coin.gdshader")
+	var spots: Array[Vector3] = []
+	# Two dense layers make the surface, a sparse grid fills the depths.
+	for y in [-0.25, -0.9]:
+		var x := -HALF
+		while x < HALF:
+			var z := -HALF
+			while z < HALF:
+				spots.append(Vector3(x + randf_range(-0.25, 0.25), y + randf_range(-0.25, 0.3), z + randf_range(-0.25, 0.25)))
+				z += 0.75
+			x += 0.75
+	for i in 25:
+		for j in 25:
+			for k in 6:
+				spots.append(Vector3(-HALF + 1 + i * 2.4, -2.4 - k * 2.4, -HALF + 1 + j * 2.4) + Vector3(randf() - 0.5, randf() - 0.5, randf() - 0.5) * 1.6)
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = _cyl(0.5, 0.13, 18)
+	mm.instance_count = spots.size()
+	var golds := [Color("ffd54a"), Color("f2b824"), Color("e09a12")]
+	for i in spots.size():
+		var tilt := 0.5 if spots[i].y > -1.5 else 1.5
+		var b := Basis.from_euler(Vector3(randf_range(-tilt, tilt), randf() * TAU, randf_range(-tilt, tilt)))
+		mm.set_instance_transform(i, Transform3D(b, spots[i]))
+		mm.set_instance_color(i, golds[randi() % 3])
+	var n := MultiMeshInstance3D.new()
+	n.multimesh = mm
+	n.material_override = coin_mat
+	add_child(n)
+
+	burst = CPUParticles3D.new()
+	burst.emitting = false
+	burst.one_shot = true
+	burst.explosiveness = 0.95
+	burst.amount = 80
+	burst.lifetime = 1.3
+	var coin := _cyl(0.3, 0.09, 10)
+	coin.material = _mat(Color("ffd54a"), 0.35)
+	burst.mesh = coin
+	burst.direction = Vector3.UP
+	burst.spread = 40.0
+	burst.initial_velocity_min = 5.0
+	burst.initial_velocity_max = 13.0
+	burst.gravity = Vector3(0, -22, 0)
+	burst.particle_flag_rotate_y = true
+	burst.angle_min = 0.0
+	burst.angle_max = 360.0
+	add_child(burst)
+
+# The duck faces -Z. Original look: mallard head, teal waistcoat, plum top hat, monocle, cane.
+func _duck() -> void:
+	duck = Node3D.new()
+	duck.position = Vector3(0, 1, 12)
+	add_child(duck)
+	var ball := SphereMesh.new()
+	ball.radius = 0.5
+	ball.height = 1.0
+	var grey := _mat(Color("b9b3a8"))
+	var green := _mat(Color("1f7a4d"), 0.3)
+	var white := _mat(Color("f4f1e8"))
+	var bill := _mat(Color("f5a623"))
+	var teal := _mat(Color("127c80"))
+	var plum := _mat(Color("5b2a6e"))
+	var gold := _mat(Color("ffd54a"), 0.6)
+	var black := _mat(Color("151515"))
+	var wood := _mat(Color("4a2a14"))
+	_part(duck, ball, Vector3(0, 0, 0.1), grey, Vector3(1.3, 1.1, 1.9))
+	_part(duck, ball, Vector3(0, 0, -0.25), teal, Vector3(1.38, 1.17, 1.05))  # waistcoat
+	for i in 3:
+		_part(duck, ball, Vector3(0, -0.15 + i * 0.22, -0.78), gold, Vector3.ONE * 0.13)
+	_part(duck, ball, Vector3(0, 0.3, 1.05), grey, Vector3(0.6, 0.35, 0.8), Vector3(-0.5, 0, 0))  # tail
+	_part(duck, _cyl(0.3, 0.14), Vector3(0, 0.55, -0.75), white)  # collar
+	_part(duck, ball, Vector3(0, 0.98, -0.85), green, Vector3(0.95, 0.95, 0.95))
+	_part(duck, ball, Vector3(0, 0.82, -1.4), bill, Vector3(0.55, 0.22, 0.7))
+	for x in [-0.22, 0.22]:
+		_part(duck, ball, Vector3(x, 1.1, -1.24), white, Vector3.ONE * 0.24)
+		_part(duck, ball, Vector3(x, 1.1, -1.36), black, Vector3.ONE * 0.11)
+	var rim := TorusMesh.new()
+	rim.inner_radius = 0.14
+	rim.outer_radius = 0.19
+	_part(duck, rim, Vector3(0.22, 1.1, -1.4), gold, Vector3.ONE, Vector3(PI / 2, 0, 0))  # monocle
+	_part(duck, _cyl(0.012, 0.6, 5), Vector3(0.45, 0.85, -1.3), gold, Vector3.ONE, Vector3(0, 0, 0.45))  # chain
+	_part(duck, _cyl(0.62, 0.08), Vector3(0, 1.42, -0.82), plum)  # hat brim
+	_part(duck, _cyl(0.42, 0.95), Vector3(0, 1.92, -0.82), plum)
+	_part(duck, _cyl(0.435, 0.16), Vector3(0, 1.55, -0.82), gold)
+	for x in [-0.68, 0.68]:
+		_part(duck, ball, Vector3(x, 0.05, 0.05), grey, Vector3(0.3, 0.6, 1.1))  # wings
+		_part(duck, ball, Vector3(x * 0.55, -0.6, 0.55), bill, Vector3(0.35, 0.12, 0.6))  # feet
+	_part(duck, _cyl(0.06, 1.7, 8), Vector3(0.95, -0.1, -0.45), wood, Vector3.ONE, Vector3(0.55, 0, 0))  # cane
+	_part(duck, ball, Vector3(0.95, 0.63, -0.0), gold, Vector3.ONE * 0.24)
+
+	cam = Camera3D.new()
+	cam.fov = 70
+	add_child(cam)
+	cam.position = duck.position + Vector3(0, 4, 9)
+	cam.look_at(duck.position)
+
+func _gems() -> void:
+	var shape := SphereMesh.new()
+	shape.radius = 0.5
+	shape.height = 1.4
+	shape.radial_segments = 4
+	shape.rings = 1
+	for i in 30:
+		var c := Color.from_hsv(randf(), 0.7, 1.0, 0.9)
+		var m := _mat(c)
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.no_depth_test = true  # glints through the gold so you can hunt them
+		m.emission_enabled = true
+		m.emission = c * 0.5
+		var g := _part(self, shape, Vector3.ZERO, m)
+		_place(g)
+		gems.append(g)
+
+func _place(g: Node3D) -> void:
+	g.position = Vector3(randf_range(-26, 26), randf_range(-DEPTH + 2, 3), randf_range(-26, 26))
+
+# Leap through a hoop for points and more time.
+func _hoops() -> void:
+	var ring := TorusMesh.new()
+	ring.inner_radius = 1.8
+	ring.outer_radius = 2.2
+	var m := _mat(Color("4ff0ff"))
+	m.emission_enabled = true
+	m.emission = Color("1fb8d0")
+	for i in 7:
+		var h := _part(self, ring, Vector3.ZERO, m)
+		_move_hoop(h)
+		hoops.append(h)
+
+func _move_hoop(h: Node3D) -> void:
+	h.position = Vector3(randf_range(-22, 22), randf_range(2.5, 4.5), randf_range(-22, 22))
+	h.rotation = Vector3(PI / 2, randf() * TAU, 0)
+
+func _ui() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	hud = Label.new()
+	hud.position = Vector2(24, 16)
+	hud.add_theme_font_size_override("font_size", 30)
+	hud.add_theme_constant_override("outline_size", 8)
+	hud.add_theme_color_override("font_outline_color", Color.BLACK)
+	layer.add_child(hud)
+
+func _down(keys: Array) -> bool:
+	for k in keys:
+		if held.has(k) or Input.is_physical_key_pressed(k):
+			return true
+	return false
+
+func _axis(plus: Array, minus: Array) -> float:
+	return float(_down(plus)) - float(_down(minus))
+
+func _physics_process(dt: float) -> void:
+	_step(dt)
+
+func _step(dt: float) -> void:
+	if time_left <= 0.0:
+		if score > best:
+			best = score
+			var f := FileAccess.open("user://best", FileAccess.WRITE)
+			f.store_32(best)
+		hud.text = "Time! $%d   Best $%d\nPress R to swim again." % [score, best]
+		if _down([KEY_R]):
+			get_tree().reload_current_scene()
+		return
+	t += dt
+	time_left -= dt
+	var turn := _axis([KEY_A, KEY_LEFT], [KEY_D, KEY_RIGHT]) * 2.4 * dt
+	var drive := _axis([KEY_W, KEY_UP], [KEY_S, KEY_DOWN])
+	var lift := _axis([KEY_SPACE], [KEY_SHIFT])
+	var boost := 1.8 if _down([KEY_E]) else 1.0
+	yaw += turn
+	vel = vel.rotated(Vector3.UP, turn)
+	var fwd := Vector3.FORWARD.rotated(Vector3.UP, yaw)
+	var inside := duck.position.y < 0.0
+	if inside:
+		vel += (fwd * drive * 28.0 + Vector3.UP * lift * 34.0) * boost * dt
+		vel *= pow(0.07, dt)
+	else:
+		vel += fwd * drive * 6.0 * dt
+		vel.y -= 22.0 * dt
+	var speed := vel.length()
+	var p := duck.position + vel * dt
+	p.x = clampf(p.x, -HALF + 1.5, HALF - 1.5)
+	p.z = clampf(p.z, -HALF + 1.5, HALF - 1.5)
+	if p.y < -DEPTH + 1.0:
+		p.y = -DEPTH + 1.0
+		vel.y = 0.0
+	duck.position = p
+	if inside != (p.y < 0.0):
+		if not inside:
+			score += int(speed * 10.0) * combo
+		elif speed > 8.0:
+			combo = mini(9, combo + 1)
+			combo_left = 5.0
+		_splash(p)
+	var pitch := clampf(atan2(vel.y, Vector2(vel.x, vel.z).length()), -1.2, 1.2) if speed > 1.0 else 0.0
+	duck.rotation = Vector3(lerp_angle(duck.rotation.x, pitch, minf(1.0, 8.0 * dt)), yaw, sin(t * 9.0) * 0.06)
+	combo_left -= dt
+	if combo_left <= 0.0:
+		combo = 1
+	for g in gems:
+		g.rotate_y(2.0 * dt)
+		if g.position.distance_to(p) < 1.8:
+			score += 500 * combo
+			combo = mini(9, combo + 1)
+			combo_left = 5.0
+			_splash(g.position)
+			time_left += 2.0
+			_place(g)
+
+	for h in hoops:
+		if h.position.distance_to(p) < 1.9:
+			score += 1000 * combo
+			combo = mini(9, combo + 1)
+			combo_left = 5.0
+			time_left += 6.0
+			_splash(h.position)
+			_move_hoop(h)
+
+	var want := p - fwd * 8.0 + Vector3(0, 3.5, 0)
+	want.x = clampf(want.x, -HALF + 1.0, HALF - 1.0)
+	want.z = clampf(want.z, -HALF + 1.0, HALF - 1.0)
+	want.y = maxf(want.y, -DEPTH + 2.0)
+	cam.position = cam.position.lerp(want, 1.0 - pow(0.005, dt))
+	cam.look_at(p + Vector3.UP * 0.8)
+	env.fog_enabled = cam.position.y < 0.0
+	splash_age += dt
+	coin_mat.set_shader_parameter("duck", p)
+	coin_mat.set_shader_parameter("eye", cam.position)
+	coin_mat.set_shader_parameter("splash_age", splash_age)
+	hud.text = "$%d%s   %ds" % [score, "   x%d" % combo if combo > 1 else "", ceili(time_left)]
+	if t < 10.0:
+		hud.text += "\nW swim, A/D turn, Space up, Shift dive, E boost. Leap through hoops!"
+
+func _splash(at: Vector3) -> void:
+	splash_age = 0.0
+	coin_mat.set_shader_parameter("splash", at)
+	burst.position = Vector3(at.x, maxf(at.y, 0.0), at.z)
+	burst.restart()
+
+func _run(keys: Array, frames: int) -> void:
+	held = {}
+	for k in keys:
+		held[k] = true
+	for i in frames:
+		_step(1.0 / 60.0)
+
+func _selftest() -> void:
+	_run([KEY_W, KEY_SHIFT], 90)
+	var dived := duck.position.y < -3.0
+	var leapt := false
+	for i in 240:
+		_run([KEY_W, KEY_SPACE], 1)
+		leapt = leapt or duck.position.y > 1.0
+	_run([KEY_W, KEY_SHIFT], 150)
+	var back := duck.position.y < 0.0
+	print("PASS" if dived and leapt and back and score > 0 else "FAIL %s %s %s %d" % [dived, leapt, back, score])
+	get_tree().quit()
+
+# --shot=dir saves a surface, a leap and an underwater frame.
+func _shot(dir: String) -> void:
+	set_physics_process(false)
+	var shots := [["surface", [], 60], ["under", [KEY_W, KEY_SHIFT], 45], ["leap", [KEY_W, KEY_SPACE], 75]]
+	for s in shots:
+		_run(s[1], s[2])
+		for i in 4:
+			await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		get_viewport().get_texture().get_image().save_png("%s/%s.png" % [dir, s[0]])
+	get_tree().quit()

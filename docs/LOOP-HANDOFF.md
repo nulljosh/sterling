@@ -14,6 +14,12 @@ No sound, no story, no money bags. The gameplay research was not run.
 3. Build the story as 5 or 6 chapters with captions, one goal each.
 4. Record video and screenshots, grade, fix, repeat until A+.
 
+## Update: now 3D
+Godot 4 project, main.gd. 90 second rounds, gems add 2s, hoops add 6s. Duck is Sterling (original).
+Run: `godot --path .`  Test: `godot --headless --path . -- --test`  Frames: `-- --shot=/some/dir`
+Without Homebrew, unzip Godot from godotengine.org into ~/Applications.
+The older notes above about index.html are out of date. Not done: sound, story, video QA, playing by hand.
+
 ## Restart prompt
 ```
 /loop Florin: read docs/LOOP-HANDOFF.md. Spawn one subagent to research gameplay and an original story, build it in, then QA with video and screenshots and fix until A+.
