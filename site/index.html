@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sterling, a very rich duck</title>
+<meta name="description" content="Swim in a vault of gold, grab gems and leap through hoops. A free game you can play in your browser.">
+<meta property="og:title" content="Sterling">
+<meta property="og:image" content="https://sterling.jaybulb.com/sterling.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+:root{--bg:#1b1036;--fg:#fff;--sub:#c3b8e6;--line:#43316e;--gold:#ffd54a}
+*{box-sizing:border-box;margin:0}
+body{font:17px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--fg);text-align:center;-webkit-font-smoothing:antialiased}
+a{color:inherit}
+.rule{display:flex;align-items:center;gap:16px;padding:16px 20px 0;font-size:11px;letter-spacing:.22em;text-transform:uppercase;color:var(--sub);white-space:nowrap}
+.rule span:first-child{display:contents}
+.rule i{flex:1;height:1px;background:var(--line)}
+.wrap{max-width:880px;margin:auto;padding:0 20px}
+header{padding:64px 0 32px}
+h1{font-size:clamp(52px,11vw,96px);line-height:1.05;letter-spacing:-.03em}
+.sub{color:var(--sub);font-size:22px;margin:12px 0 28px}
+.btn{display:inline-block;background:var(--gold);color:#1b1036;font-weight:700;padding:12px 40px;border-radius:999px;text-decoration:none}
+video{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:16px;border:1px solid var(--line)}
+.three{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:32px;padding:64px 0;text-align:left}
+.three div{border-top:2px solid var(--gold);padding-top:16px}
+.three p{color:var(--sub)}
+footer{border-top:1px solid var(--line);padding:32px 20px calc(32px + env(safe-area-inset-bottom));font-size:13px;color:var(--sub)}
+</style>
+</head>
+<body>
+<div class="rule"><span>Sterling</span><i></i><span>A Scold game</span></div>
+<main class="wrap">
+<header>
+<h1>Sterling</h1>
+<p class="sub">A very rich duck, swimming in his own gold.</p>
+<a class="btn" href="/play/">Play</a>
+</header>
+<video src="/sterling.mp4" poster="/sterling.jpg" autoplay muted loop playsinline aria-label="Sterling diving through gold coins and leaping through blue hoops"></video>
+<section class="three">
+<div><h2>Dive</h2><p>Swim under the gold and hunt for gems.</p></div>
+<div><h2>Leap</h2><p>Burst out through a blue hoop for more time.</p></div>
+<div><h2>Keys</h2><p>Mouse steers, W swims, Space up, Shift dive, click to boost. On a phone, drag to steer.</p></div>
+</section>
+</main>
+<footer><a href="https://scold.jaybulb.com">Scold</a> &middot; <a href="https://github.com/nulljosh/sterling">Source</a> &middot; <a href="/privacy">Privacy</a></footer>
+</body>
+</html>

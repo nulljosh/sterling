@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Play Sterling</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#14101f;color:#ffd54a;font:20px system-ui}
+canvas{display:block;outline:0}
+#msg{position:fixed;inset:0;display:grid;place-items:center;text-align:center;padding:16px}
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0"></canvas>
+<div id="msg">Filling the vault&hellip;</div>
+<script src="godot.js"></script>
+<script>
+// The engine is over the host's file limit, so it is stored gzipped and unpacked here.
+const real = window.fetch;
+window.fetch = async (url, opts) => {
+  if (!String(url).endsWith('.wasm')) return real(url, opts);
+  const r = await real(url + '.gz', opts);
+  return new Response(r.body.pipeThrough(new DecompressionStream('gzip')), {headers: {'Content-Type': 'application/wasm'}});
+};
+const msg = document.getElementById('msg');
+new Engine({canvas: document.getElementById('canvas'), executable: 'godot', mainPack: 'sterling.pck', canvasResizePolicy: 2, focusCanvas: true, args: []})
+  .startGame().then(() => msg.remove(), e => { msg.textContent = 'Sorry, it did not start: ' + e.message; });
+</script>
+</body>
+</html>

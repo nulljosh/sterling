@@ -39,7 +39,11 @@ const GAGS := [
 	[80000, "You own everyone. Nobody will swim with you."],
 ]
 var gag := 0
+var touch := DisplayServer.is_touchscreen_available()
+var fingers := {}  # touch index -> key held
+var pads: CanvasLayer
 var held := {}  # scripted input for --test and --shot
+var filming := false  # --film: the duck plays itself, for footage and QA
 
 func _ready() -> void:
 	_world()
@@ -48,6 +52,8 @@ func _ready() -> void:
 	_gems()
 	_hoops()
 	_ui()
+	if touch:
+		_pads()
 	sounds = {"gem": _tone(880, 1320, 0.18), "hoop": _tone(520, 1560, 0.4), "splash": _tone(180, 60, 0.22)}
 	wake = burst.duplicate()
 	wake.one_shot = false
@@ -70,6 +76,8 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a == "--test":
 			_selftest()
+		elif a == "--film":
+			filming = true
 		elif a.begins_with("--shot="):
 			_shot(a.substr(7))
 
@@ -297,6 +305,8 @@ func _card(title: String, text: String, buttons: Array) -> void:
 	set_physics_process(false)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	hud.visible = false
+	if pads:
+		pads.visible = false
 	popup.text = ""
 	overlay = CanvasLayer.new()
 	overlay.layer = 2
@@ -338,7 +348,11 @@ func _splash_screen() -> void:
 	_menu()
 
 func _menu() -> void:
-	_card("STERLING", "Best $%d" % best, [["Play", _first_play], ["How to play", _how_to], ["Quit", get_tree().quit]])
+	_card("STERLING", "Best $%d" % best, [["Play", _first_play], ["How to play", _how_to]] + _quit())
+
+# A browser tab cannot be quit from inside.
+func _quit() -> Array:
+	return [] if OS.has_feature("web") else [["Quit", get_tree().quit]]
 
 func _first_play() -> void:
 	if best == 0:
@@ -347,7 +361,7 @@ func _first_play() -> void:
 		_play()
 
 func _how_to() -> void:
-	_card("", "Swim in your gold. You have 90 seconds.\n\nMouse or A / D steer    W swim\nSpace up    Shift dive    Click or E boost\n\nGrab gems for +2 seconds.\nLeap out through a blue hoop for +6 seconds.\n\nEsc opens the menu.", [["Start", _play]])
+	_card("", "Drag to steer. UP, DIVE and BOOST are on the right.\nGems give +2 seconds, hoops +6." if touch else "Swim in your gold. You have 90 seconds.\n\nMouse or A / D steer    W swim\nSpace up    Shift dive    Click or E boost\n\nGrab gems for +2 seconds.\nLeap out through a blue hoop for +6 seconds.\n\nEsc opens the menu.", [["Start", _play]])
 
 func _play() -> void:
 	overlay.queue_free()
@@ -356,9 +370,56 @@ func _play() -> void:
 	hud.visible = true
 	set_physics_process(true)
 
+# Phones: the duck swims by itself, drag to steer, three buttons on the right.
+const PADS := [[KEY_SPACE, "UP", Vector2(-130, -330)], [KEY_SHIFT, "DIVE", Vector2(-130, -180)], [KEY_E, "BOOST", Vector2(-290, -180)]]
+
+func _pads() -> void:
+	pads = CanvasLayer.new()
+	add_child(pads)
+	for p in PADS + [[KEY_ESCAPE, "II", Vector2.ZERO]]:
+		var l := Label.new()
+		l.name = p[1]
+		l.text = p[1]
+		l.size = Vector2(120, 120)
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		l.add_theme_font_size_override("font_size", 28)
+		var box := StyleBoxFlat.new()
+		box.bg_color = Color(0.1, 0.06, 0.2, 0.55)
+		box.set_corner_radius_all(60)
+		l.add_theme_stylebox_override("normal", box)
+		pads.add_child(l)
+
+func _place_pads() -> void:
+	pads.visible = not overlay
+	var view := get_viewport().get_visible_rect().size
+	for p in PADS:
+		pads.get_node(p[1]).position = view + p[2]
+	pads.get_node("II").position = Vector2(view.x - 140, 20)
+
+func _touch(e: InputEvent) -> void:
+	if overlay:
+		fingers.clear()
+		return
+	if e is InputEventScreenTouch:
+		if not e.pressed:
+			held.erase(fingers.get(e.index))
+			fingers.erase(e.index)
+			return
+		if time_left <= 0.0:
+			get_tree().reload_current_scene()
+		if pads.get_node("II").get_rect().has_point(e.position):
+			_card("Paused", "", [["Resume", _play], ["How to play", _how_to]] + _quit())
+		for p in PADS:
+			if pads.get_node(p[1]).get_rect().has_point(e.position):
+				fingers[e.index] = p[0]
+				held[p[0]] = true
+	elif e is InputEventScreenDrag and not fingers.has(e.index):
+		mouse_turn -= e.relative.x * 0.006
+
 func _unhandled_key_input(e: InputEvent) -> void:
 	if e.pressed and e.keycode == KEY_ESCAPE and not overlay:
-		_card("Paused", "", [["Resume", _play], ["How to play", _how_to], ["Quit", get_tree().quit]])
+		_card("Paused", "", [["Resume", _play], ["How to play", _how_to]] + _quit())
 
 # A short swept tone, made in code so there are no sound files.
 func _tone(from: float, to: float, secs: float) -> AudioStreamPlayer:
@@ -387,7 +448,9 @@ func _say(text: String, sound := "") -> void:
 		sounds[sound].play()
 
 func _input(e: InputEvent) -> void:
-	if e is InputEventMouseMotion and not overlay:
+	if touch:
+		_touch(e)
+	elif e is InputEventMouseMotion and not overlay:
 		mouse_turn -= e.relative.x * 0.004
 
 func _down(keys: Array) -> bool:
@@ -400,7 +463,26 @@ func _axis(plus: Array, minus: Array) -> float:
 	return float(_down(plus)) - float(_down(minus))
 
 func _physics_process(dt: float) -> void:
+	if pads:
+		_place_pads()
+	if filming:
+		_autopilot(dt)
 	_step(dt)
+
+# Swim at the nearest hoop, stay shallow on the way, then leap.
+func _autopilot(dt: float) -> void:
+	var p := duck.position
+	var to := Vector3.INF
+	for h in hoops:
+		if h.position.distance_to(p) < to.distance_to(p):
+			to = h.position
+	var d := to - p
+	mouse_turn = clampf(wrapf(atan2(-d.x, -d.z) - yaw, -PI, PI), -2.4 * dt, 2.4 * dt)
+	held = {KEY_W: true}
+	if Vector2(d.x, d.z).length() < 11.0 or p.y < -3.0:
+		held[KEY_SPACE] = true
+	elif p.y > -2.0:
+		held[KEY_SHIFT] = true
 
 func _step(dt: float) -> void:
 	if time_left <= 0.0:
@@ -411,7 +493,7 @@ func _step(dt: float) -> void:
 			best = score
 			var f := FileAccess.open("user://best", FileAccess.WRITE)
 			f.store_32(best)
-		hud.text = "Time! $%d   Best $%d\nPress R to swim again." % [score, best]
+		hud.text = "Time! $%d   Best $%d\n%s to swim again." % [score, best, "Tap" if touch else "Press R"]
 		if _down([KEY_R]):
 			get_tree().reload_current_scene()
 		return
@@ -419,9 +501,9 @@ func _step(dt: float) -> void:
 	time_left -= dt
 	var turn := _axis([KEY_A, KEY_LEFT], [KEY_D, KEY_RIGHT]) * 2.4 * dt + mouse_turn
 	mouse_turn = 0.0
-	var drive := _axis([KEY_W, KEY_UP], [KEY_S, KEY_DOWN])
+	var drive := 1.0 if touch else _axis([KEY_W, KEY_UP], [KEY_S, KEY_DOWN])
 	var lift := _axis([KEY_SPACE], [KEY_SHIFT])
-	var boost := 1.8 if _down([KEY_E]) or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) else 1.0
+	var boost := 1.8 if _down([KEY_E]) or (not touch and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)) else 1.0
 	yaw += turn
 	vel = vel.rotated(Vector3.UP, turn)
 	var fwd := Vector3.FORWARD.rotated(Vector3.UP, yaw)
@@ -507,7 +589,7 @@ func _step(dt: float) -> void:
 	coin_mat.set_shader_parameter("eye", cam.position)
 	coin_mat.set_shader_parameter("splash_age", splash_age)
 	hud.text = "$%d%s   %ds" % [score, "   x%d" % combo if combo > 1 else "", ceili(time_left)]
-	if t < 10.0:
+	if t < 10.0 and not touch:
 		hud.text += "\nW swim, mouse steers, Space up, Shift dive, click to boost."
 
 func _splash(at: Vector3) -> void:

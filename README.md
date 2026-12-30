@@ -1,5 +1,9 @@
-Sterling, a very rich duck, swims in his vault of gold. Private, just for fun.
+# Sterling
 
-Needs Godot 4. Run `godot --path .`
+![Sterling diving through gold and leaping through hoops](docs/sterling.gif)
 
-W swim, mouse or A/D steer, Space up, Shift dive, click or E boost, R restart. Leap through hoops and grab gems before time runs out.
+A very rich duck swims in his own vault of gold. You have 90 seconds: grab gems, leap through hoops, get richer.
+
+Mouse or A/D steer, W swim, Space up, Shift dive, click or E boost, Esc menu.
+
+Built with Godot 4. Run `godot --path .`
