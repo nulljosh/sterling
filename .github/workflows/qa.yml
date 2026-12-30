@@ -1,0 +1,33 @@
+name: qa
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+env: { GV: "4.7.2" }
+jobs:
+  cards:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Godot
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq xvfb libgl1-mesa-dri
+          curl -fsSL -o g.zip https://github.com/godotengine/godot-builds/releases/download/$GV-stable/Godot_v$GV-stable_linux.x86_64.zip
+          unzip -q g.zip -d "$RUNNER_TEMP"
+          echo "G=$RUNNER_TEMP/Godot_v$GV-stable_linux.x86_64" >> "$GITHUB_ENV"
+      - name: Test
+        run: |
+          "$G" --headless --path . --import
+          timeout 300 "$G" --headless --path . -- --test 2>&1 | tee test.log
+          grep -q '^PASS$' test.log
+          ! grep -E 'SCRIPT ERROR|^ERROR' test.log
+      - name: Pictures of every menu card, computer and phone
+        run: |
+          mkdir -p "$PWD/cards/computer" "$PWD/cards/phone"
+          timeout 300 xvfb-run -a -s "-screen 0 1280x720x24" "$G" --path . --audio-driver Dummy --resolution 1280x720 -- --cards="$PWD/cards/computer"
+          timeout 300 xvfb-run -a -s "-screen 0 1311x603x24" "$G" --path . --audio-driver Dummy --resolution 1311x603 -- --cards="$PWD/cards/phone" --touch
+          test "$(ls cards/*/*.png | wc -l)" = 12
+      - uses: actions/upload-artifact@v4
+        with: { name: cards, path: cards }

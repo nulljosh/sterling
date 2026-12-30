@@ -2,9 +2,11 @@
 
 ## State
 - Live at sterling.jaybulb.com (`sh tools/site.sh deploy`), listed on scold.jaybulb.com with a clip (`scold/tools/games.py`).
-- Repo nulljosh/sterling, release 1.2.0 (ad-hoc signed Mac app, not notarized).
+- Repo nulljosh/sterling, release 1.3.0 (ad-hoc signed Mac app, not notarized).
 - Mac app at ~/Applications/Sterling.app (release engine plus `dist/play/sterling.pck`).
 - All of `docs/IDEAS.md` is in except light shafts, arches, and the helpers as characters.
+- 1.3.0 added Settings (sound, steering, shake, vibration or full screen, fresh start) and What's new. Each new version adds a line to `NEWS` in `main.gd`; its top entry must match `config/version` (the test checks).
+- Privacy link now lives in Settings.
 - Clips come from a `--film` run: the duck plays itself.
 
 ## Left

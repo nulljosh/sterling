@@ -67,6 +67,18 @@ const GAGS := [
 	[80000, "You own everyone. Nobody will swim with you."],
 ]
 var gag := 0
+# Newest first. The top one shows once after an update, and from the menu.
+const NEWS := [
+	["1.3.0", "Settings: sound, steering speed, screen shake\nand a fresh start. Find them in the menu or when paused.\nEsc now goes back."],
+	["1.2.0", "Missions, a story, spins in the air and a wake in the gold."],
+]
+const SOUND := ["Off", "Low", "Medium", "Full"]
+const STEER := [["Slow", 0.6], ["Normal", 1.0], ["Fast", 1.5]]
+var opts := {"sound": 3, "steer": 1, "shake": true, "buzz": true, "full": false}
+var steer := 1.0
+var news_due := false
+var settings_back: Callable
+var esc: Callable  # what Esc does on the card that is showing
 var touch := DisplayServer.is_touchscreen_available()
 var fingers := {}  # touch index -> key held
 var pads: CanvasLayer
@@ -81,7 +93,7 @@ func _ready() -> void:
 	_hoops()
 	_ui()
 	for a in OS.get_cmdline_user_args():
-		if a.begins_with("--shot="):
+		if a.begins_with("--shot=") or a == "--touch":
 			touch = true  # store pictures show the phone controls
 	if touch:
 		_pads()
@@ -104,6 +116,10 @@ func _ready() -> void:
 		gems_ever = save.get_value("s", "gems", 0)
 		chapter = save.get_value("s", "chapter", 0)
 	_new_missions()
+	var seen := "" if scripted else _load_opts()
+	news_due = _news_due(seen, best > 0 or level > 0)
+	if seen != NEWS[0][0] and not scripted:
+		_save_opts()
 	DisplayServer.window_set_title("Sterling")
 	if OS.get_cmdline_user_args().is_empty():
 		if seen_splash:
@@ -117,6 +133,8 @@ func _ready() -> void:
 			filming = true
 		elif a.begins_with("--shot="):
 			_shot(a.substr(7))
+		elif a.begins_with("--cards="):
+			_cards(a.substr(8))
 
 func _mat(c: Color, metal := 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
@@ -378,9 +396,10 @@ func _ui() -> void:
 	layer.add_child(popup)
 
 # A full-screen card: title, text and buttons. The game waits while it shows.
-func _card(title: String, text: String, buttons: Array) -> void:
+func _card(title: String, text: String, buttons: Array, focus := 0, big := 96) -> void:
 	if overlay:
 		overlay.queue_free()
+	esc = Callable()
 	set_physics_process(false)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	hud.visible = false
@@ -401,7 +420,7 @@ func _card(title: String, text: String, buttons: Array) -> void:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 18)
 	center.add_child(box)
-	for line in [[title, 96, Color("ffd54a")], [text, 28, Color.WHITE]]:
+	for line in [[title, big, Color("ffd54a")], [text, 28, Color.WHITE]]:
 		if line[0] == "":
 			continue
 		var l := Label.new()
@@ -418,17 +437,112 @@ func _card(title: String, text: String, buttons: Array) -> void:
 		b.add_theme_font_size_override("font_size", 28)
 		b.pressed.connect(buttons[i][1])
 		box.add_child(b)
-		if i == 0:
+		if i == focus:
 			b.grab_focus.call_deferred()
 
 func _splash_screen() -> void:
 	seen_splash = true
 	_card("STERLING", "a very rich duck", [])
 	await get_tree().create_timer(1.8).timeout
-	_menu()
+	if news_due:
+		_whats_new()
+	else:
+		_menu()
 
 func _menu() -> void:
-	_card("STERLING", "Best $%d" % best + ("\nEverything pays x%.1f" % (1.0 + 0.1 * level) if level > 0 else ""), [["Play", _first_play], ["How to play", _how_to], ["Privacy", _privacy]] + _quit())
+	settings_back = _menu
+	_card("STERLING", "Best $%d" % best + ("\nEverything pays x%.1f" % (1.0 + 0.1 * level) if level > 0 else ""), [["Play", _first_play], ["How to play", _how_to], ["Settings", _settings], ["What's new", _whats_new]] + _quit())
+
+func _pause() -> void:
+	settings_back = _pause
+	_card("Paused", "", [["Resume", _play], ["How to play", _how_to], ["Settings", _settings]] + _quit())
+	esc = _play
+
+# An update shows its notes once, to someone who has played before.
+func _news_due(seen: String, played: bool) -> bool:
+	return played and seen != NEWS[0][0]
+
+func _whats_new() -> void:
+	news_due = false
+	var lines := PackedStringArray()
+	for n in NEWS:
+		lines.append("%s\n%s" % [n[0], n[1]])
+	_card("What's new", "\n\n".join(lines), [["OK", _menu]], 0, 64)
+	esc = _menu
+
+func _settings(focus := 0) -> void:
+	var rows := [
+		["Sound: %s" % SOUND[opts["sound"]], "sound", (int(opts["sound"]) + 3) % 4],
+		["Steering: %s" % STEER[opts["steer"]][0], "steer", (int(opts["steer"]) + 1) % 3],
+		["Screen shake: %s" % ("On" if opts["shake"] else "Off"), "shake", not opts["shake"]],
+	]
+	if touch:
+		rows.append(["Vibration: %s" % ("On" if opts["buzz"] else "Off"), "buzz", not opts["buzz"]])
+	elif not OS.has_feature("web"):
+		rows.append(["Full screen: %s" % ("On" if opts["full"] else "Off"), "full", not opts["full"]])
+	var buttons := []
+	for i in rows.size():
+		buttons.append([rows[i][0], _opt.bind(rows[i][1], rows[i][2], i)])
+	var back := settings_back if settings_back.is_valid() else _menu
+	_card("Settings", "", buttons + [["Privacy", _privacy], ["Fresh start", _ask_reset], ["Back", back]], focus, 64)
+	esc = back
+
+func _opt(key: String, value: Variant, row: int) -> void:
+	opts[key] = value
+	_apply_opts()
+	if key == "full" and not scripted:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if value else DisplayServer.WINDOW_MODE_WINDOWED)
+	if key == "sound":
+		sounds["gem"].play()
+	if key == "buzz" and value:
+		_buzz(30)
+	if not scripted:
+		_save_opts()
+	_settings(row)
+
+func _apply_opts() -> void:
+	opts["sound"] = clampi(int(opts["sound"]), 0, 3)
+	opts["steer"] = clampi(int(opts["steer"]), 0, 2)
+	AudioServer.set_bus_mute(0, opts["sound"] == 0)
+	AudioServer.set_bus_volume_db(0, linear_to_db(maxi(opts["sound"], 1) / 3.0))
+	steer = STEER[opts["steer"]][1]
+
+# Returns the version whose notes were last seen.
+func _load_opts(path := "user://settings.cfg") -> String:
+	var c := ConfigFile.new()
+	if c.load(path) != OK:
+		return ""
+	for k in opts:
+		var v: Variant = c.get_value("o", k, opts[k])
+		if typeof(v) == typeof(opts[k]):
+			opts[k] = v
+	_apply_opts()
+	if opts["full"] and not touch and not OS.has_feature("web"):
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+	return str(c.get_value("o", "seen", ""))
+
+func _save_opts(path := "user://settings.cfg") -> void:
+	var c := ConfigFile.new()
+	for k in opts:
+		c.set_value("o", k, opts[k])
+	c.set_value("o", "seen", NEWS[0][0])
+	c.save(path)
+
+func _ask_reset() -> void:
+	_card("", "Wipe your best score, missions and story?\nThis cannot be undone.", [["Keep them", _settings], ["Wipe", _reset]])
+	esc = _settings
+
+func _reset() -> void:
+	best = 0
+	level = 0
+	gems_ever = 0
+	chapter = 0
+	if not scripted:
+		var d := DirAccess.open("user://")
+		d.remove("best")
+		d.remove("save.cfg")
+	_new_missions()
+	_settings()
 
 func _privacy() -> void:
 	OS.shell_open("https://sterling.jaybulb.com/privacy")
@@ -449,7 +563,7 @@ func _safe() -> Vector4:
 # A call or a swipe away pauses the round.
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT and touch and not scripted and not overlay and hud and time_left > 0.0:
-		_card("Paused", "", [["Resume", _play], ["How to play", _how_to]] + _quit())
+		_pause()
 
 func _first_play() -> void:
 	if best == 0:
@@ -463,6 +577,7 @@ func _how_to() -> void:
 func _play() -> void:
 	overlay.queue_free()
 	overlay = null
+	esc = Callable()
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	hud.visible = true
 	goals.visible = true
@@ -510,17 +625,21 @@ func _touch(e: InputEvent) -> void:
 		if time_left <= 0.0 and over > 1.0:  # a steering finger must not skip the score
 			get_tree().reload_current_scene()
 		if pads.get_node("II").get_rect().has_point(e.position):
-			_card("Paused", "", [["Resume", _play], ["How to play", _how_to]] + _quit())
+			_pause()
 		for p in PADS:
 			if pads.get_node(p[1]).get_rect().has_point(e.position):
 				fingers[e.index] = p[0]
 				held[p[0]] = true
 	elif e is InputEventScreenDrag and not fingers.has(e.index):
-		mouse_turn -= e.relative.x * 0.006
+		mouse_turn -= e.relative.x * 0.006 * steer
 
 func _unhandled_key_input(e: InputEvent) -> void:
-	if e.pressed and e.keycode == KEY_ESCAPE and not overlay:
-		_card("Paused", "", [["Resume", _play], ["How to play", _how_to]] + _quit())
+	if not e.pressed or e.echo or e.keycode != KEY_ESCAPE:
+		return
+	if not overlay:
+		_pause()
+	elif esc.is_valid():
+		esc.call()
 
 # A short swept tone, made in code so there are no sound files.
 func _tone(from: float, to: float, secs: float) -> AudioStreamPlayer:
@@ -552,7 +671,7 @@ func _input(e: InputEvent) -> void:
 	if touch:
 		_touch(e)
 	elif e is InputEventMouseMotion and not overlay:
-		mouse_turn -= e.relative.x * 0.004
+		mouse_turn -= e.relative.x * 0.004 * steer
 
 # Points count double during a Gold Rush.
 func _pay(points: int) -> int:
@@ -623,7 +742,7 @@ func _squash(size: Vector3) -> void:
 	tw.tween_property(duck, "scale", Vector3.ONE, 0.3).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 func _buzz(ms: int) -> void:
-	if touch:
+	if touch and opts["buzz"]:
 		Input.vibrate_handheld(ms)
 
 # A steep landing is a clean dive; a flat one is a belly flop.
@@ -709,7 +828,7 @@ func _step(dt: float) -> void:
 		return
 	t += dt
 	time_left -= dt
-	var turn := _axis([KEY_A, KEY_LEFT], [KEY_D, KEY_RIGHT]) * 2.4 * dt + mouse_turn
+	var turn := _axis([KEY_A, KEY_LEFT], [KEY_D, KEY_RIGHT]) * 2.4 * steer * dt + mouse_turn
 	mouse_turn = 0.0
 	var drive := 1.0 if touch else _axis([KEY_W, KEY_UP], [KEY_S, KEY_DOWN])
 	var lift := _axis([KEY_SPACE], [KEY_SHIFT])
@@ -772,7 +891,7 @@ func _step(dt: float) -> void:
 		wings[i].rotation.z = beat * (1.0 if i == 0 else -1.0)
 	shadow.visible = p.y > 0.6
 	shadow.position = Vector3(p.x, 0.35, p.z)
-	shake = maxf(shake - dt * 1.6, 0.0)
+	shake = maxf(shake - dt * 1.6, 0.0) if opts["shake"] else 0.0
 	cam.h_offset = randf_range(-shake, shake)
 	cam.v_offset = randf_range(-shake, shake)
 	for g in gems:
@@ -873,8 +992,80 @@ func _selftest() -> void:
 	_bump()
 	level = 0
 	var gold := rush > 0.0 and _pay(10) == 20
-	print("PASS" if dived and leapt and back and score > 0 and clean and flop and gold and quest and twirl else "FAIL %s %s %s %d %s %s %s %s %s" % [dived, leapt, back, score, clean, flop, gold, quest, twirl])
+	# Settings, by pressing the real buttons: menu, Settings, each row, Back.
+	_menu()
+	_press("Settings")
+	var rows := _buttons().size()
+	_press("Sound: Full")
+	_press("Sound: Medium")
+	_press("Sound: Low")
+	var quiet: bool = AudioServer.is_bus_mute(0) and _press("Sound: Off")
+	quiet = quiet and not AudioServer.is_bus_mute(0) and is_zero_approx(AudioServer.get_bus_volume_db(0))
+	_press("Steering: Normal")
+	var fast: bool = steer == 1.5 and _press("Steering: Fast") and _press("Steering: Slow") and steer == 1.0
+	_press("Screen shake: On")
+	_press("Back")
+	best = 0  # a first play shows how to play before it starts
+	var taught: bool = _press("Play") and _press("Start")
+	shake = 0.5
+	_run([KEY_W], 1)
+	var still: bool = taught and cam.h_offset == 0.0 and cam.v_offset == 0.0 and not overlay
+	_pause()
+	_press("Settings")
+	_press("Screen shake: Off")
+	esc.call()  # back to the pause card
+	_press("Resume")
+	shake = 0.5
+	_run([KEY_W], 1)
+	still = still and cam.h_offset != 0.0
+	# Settings are kept between runs.
+	opts["sound"] = 1
+	opts["shake"] = false
+	_save_opts("user://settings-test.cfg")
+	opts["sound"] = 3
+	opts["shake"] = true
+	var kept: bool = _load_opts("user://settings-test.cfg") == NEWS[0][0] and opts["sound"] == 1 and not opts["shake"] and is_equal_approx(AudioServer.get_bus_volume_db(0), linear_to_db(1 / 3.0))
+	DirAccess.open("user://").remove("settings-test.cfg")
+	opts["sound"] = 3
+	opts["shake"] = true
+	_apply_opts()
+	best = 5
+	level = 2
+	_pause()
+	_press("Settings")
+	_press("Fresh start")
+	_press("Keep them")
+	var wiped: bool = best == 5 and _press("Fresh start") and _press("Wipe") and best == 0 and level == 0 and rows == 7 and kept
+	_press("Back")
+	_press("Resume")
+	_menu()
+	wiped = wiped and _press("What's new") and _press("OK") and _press("Play") and _press("Start") and not overlay
+	var news: bool = _news_due("1.2.0", true) and _news_due("", true) and not _news_due("", false) and not _news_due(NEWS[0][0], true) and NEWS[0][0] == ProjectSettings.get_setting("application/config/version")
+	print("PASS" if dived and leapt and back and score > 0 and clean and flop and gold and quest and twirl and quiet and fast and still and wiped and news else "FAIL %s %s %s %d %s %s %s %s %s %s %s %s %s %s" % [dived, leapt, back, score, clean, flop, gold, quest, twirl, quiet, fast, still, wiped, news])
 	get_tree().quit()
+
+# The buttons on the card that is showing.
+func _buttons() -> Array:
+	return overlay.get_child(1).get_child(0).get_children().filter(func(n: Node) -> bool: return n is Button)
+
+# Presses the button with these words, as a click would. False if it is not there.
+func _press(text: String) -> bool:
+	if not overlay:
+		return false
+	for b in _buttons():
+		if b.text == text:
+			b.pressed.emit()
+			return true
+	push_error("no button: " + text)
+	return false
+
+func _snap(path: String) -> void:
+	for i in 4:
+		if pads:
+			_place_pads()
+		await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	get_viewport().get_texture().get_image().save_png(path)
 
 # --shot=dir saves a surface, a leap and an underwater frame.
 func _shot(dir: String) -> void:
@@ -882,9 +1073,14 @@ func _shot(dir: String) -> void:
 	var shots := [["surface", [], 60], ["under", [KEY_W, KEY_SHIFT], 45], ["leap", [KEY_W, KEY_SPACE], 75]]
 	for s in shots:
 		_run(s[1], s[2])
-		for i in 4:
-			_place_pads()
-			await get_tree().process_frame
-		await RenderingServer.frame_post_draw
-		get_viewport().get_texture().get_image().save_png("%s/%s.png" % [dir, s[0]])
+		await _snap("%s/%s.png" % [dir, s[0]])
+	get_tree().quit()
+
+# --cards=dir saves a picture of every menu card, to check them by eye.
+func _cards(dir: String) -> void:
+	best = 48200
+	level = 2
+	for c in [["menu", _menu], ["settings", _settings], ["news", _whats_new], ["paused", _pause], ["reset", _ask_reset], ["howto", _how_to]]:
+		c[1].call()
+		await _snap("%s/%s.png" % [dir, c[0]])
 	get_tree().quit()
