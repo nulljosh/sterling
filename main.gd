@@ -21,6 +21,8 @@ var t := 0.0
 var hoops: Array[MeshInstance3D] = []
 var time_left := 90.0
 var best := 0
+static var seen_splash := false
+var overlay: CanvasLayer
 var held := {}  # scripted input for --test and --shot
 
 func _ready() -> void:
@@ -33,6 +35,12 @@ func _ready() -> void:
 	var f := FileAccess.open("user://best", FileAccess.READ)
 	if f:
 		best = f.get_32()
+	DisplayServer.window_set_title("Sterling")
+	if OS.get_cmdline_user_args().is_empty():
+		if seen_splash:
+			_menu()
+		else:
+			_splash_screen()
 	for a in OS.get_cmdline_user_args():
 		if a == "--test":
 			_selftest()
@@ -242,6 +250,73 @@ func _ui() -> void:
 	hud.add_theme_constant_override("outline_size", 8)
 	hud.add_theme_color_override("font_outline_color", Color.BLACK)
 	layer.add_child(hud)
+
+# A full-screen card: title, text and buttons. The game waits while it shows.
+func _card(title: String, text: String, buttons: Array) -> void:
+	if overlay:
+		overlay.queue_free()
+	set_physics_process(false)
+	hud.visible = false
+	overlay = CanvasLayer.new()
+	overlay.layer = 2
+	add_child(overlay)
+	var shade := ColorRect.new()
+	shade.color = Color(0.08, 0.06, 0.12, 0.82)
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	overlay.add_child(shade)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	overlay.add_child(center)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 18)
+	center.add_child(box)
+	for line in [[title, 96, Color("ffd54a")], [text, 28, Color.WHITE]]:
+		if line[0] == "":
+			continue
+		var l := Label.new()
+		l.text = line[0]
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.add_theme_font_size_override("font_size", line[1])
+		l.add_theme_color_override("font_color", line[2])
+		box.add_child(l)
+	for i in buttons.size():
+		var b := Button.new()
+		b.text = buttons[i][0]
+		b.custom_minimum_size = Vector2(320, 56)
+		b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		b.add_theme_font_size_override("font_size", 28)
+		b.pressed.connect(buttons[i][1])
+		box.add_child(b)
+		if i == 0:
+			b.grab_focus.call_deferred()
+
+func _splash_screen() -> void:
+	seen_splash = true
+	_card("STERLING", "a very rich duck", [])
+	await get_tree().create_timer(1.8).timeout
+	_menu()
+
+func _menu() -> void:
+	_card("STERLING", "Best $%d" % best, [["Play", _first_play], ["How to play", _how_to], ["Quit", get_tree().quit]])
+
+func _first_play() -> void:
+	if best == 0:
+		_how_to()
+	else:
+		_play()
+
+func _how_to() -> void:
+	_card("", "Swim in your gold. You have 90 seconds.\n\nW swim    A / D turn\nSpace up    Shift dive    E boost\n\nGrab gems for +2 seconds.\nLeap out through a blue hoop for +6 seconds.\n\nEsc opens the menu.", [["Start", _play]])
+
+func _play() -> void:
+	overlay.queue_free()
+	overlay = null
+	hud.visible = true
+	set_physics_process(true)
+
+func _unhandled_key_input(e: InputEvent) -> void:
+	if e.pressed and e.keycode == KEY_ESCAPE and not overlay:
+		_card("Paused", "", [["Resume", _play], ["How to play", _how_to], ["Quit", get_tree().quit]])
 
 func _down(keys: Array) -> bool:
 	for k in keys:
