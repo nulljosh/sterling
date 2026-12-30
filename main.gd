@@ -34,6 +34,28 @@ var rushed := false  # one Gold Rush per combo chain
 var shake := 0.0
 var wings: Array[MeshInstance3D] = []
 var shadow: MeshInstance3D
+var spin := 0.0  # how far he has twirled in this leap
+var trail := PackedVector3Array()  # where he has just been, for the wake in the gold
+var trail_left := 0.0
+var goals: Label
+var missions: Array = []  # [kind, still needed, words]
+var level := 0  # missions ever finished; each one pays 10% more
+var gems_ever := 0
+var chapter := 0
+var round_gems := 0
+var ended := false
+var diving := true  # which half of a leap the autopilot is on
+var scripted := not OS.get_cmdline_user_args().is_empty()  # tests and footage never save
+
+const MISSIONS := [["hoop", 3, "Leap through # hoops"], ["air", 2, "Get # big airs"], ["clean", 5, "Land # clean dives"], ["gem", 8, "Grab # gems"], ["rush", 1, "Reach a Gold Rush"], ["spin", 1, "Spin in the air, land it clean"]]
+# The Long Swim: [gems ever grabbed, title, words].
+const STORY := [
+	[10, "Pip", "Every red gem holds a promise someone signed over to you.\nYou tear one up. Pip, your nervous newt intern,\ngets his weekends back. He offers to hold a hoop."],
+	[30, "Mabel", "Your manager Mabel, a hedgehog with notes,\ngets her evenings back. She still has notes.\nThey are now friendly ones."],
+	[60, "Otto", "Otto the mole gets his name back.\nYou had been calling him Coin Polisher Two.\nHe polishes one anyway, because he likes it."],
+	[100, "The town", "You tear up the last of their papers.\nThe whole town is free to go.\nMost of them stay for a swim."],
+	[150, "Room for everyone", "One paper left, and it is yours:\n\"Be rich before anything else.\"\nYou sign it back.\n\nRoom for everyone. Bring a towel."],
+]
 # Captions that show up as the fortune grows.
 const GAGS := [
 	[0, "Life goal: be a cartoon duck."],
@@ -72,6 +94,12 @@ func _ready() -> void:
 	var f := FileAccess.open("user://best", FileAccess.READ)
 	if f:
 		best = f.get_32()
+	var save := ConfigFile.new()
+	if not scripted and save.load("user://save.cfg") == OK:
+		level = save.get_value("s", "level", 0)
+		gems_ever = save.get_value("s", "gems", 0)
+		chapter = save.get_value("s", "chapter", 0)
+	_new_missions()
 	DisplayServer.window_set_title("Sterling")
 	if OS.get_cmdline_user_args().is_empty():
 		if seen_splash:
@@ -154,6 +182,12 @@ func _world() -> void:
 		_part(side, _box(Vector3(HALF * 2 + 2, DEPTH + 24, 1)), Vector3(0, (24 - DEPTH) / 2, -HALF - 0.5), wall)
 		for x in [-18, -6, 6, 18]:
 			_part(side, _cyl(1.2, 24), Vector3(x, 12, -HALF + 0.5), pillar)
+		var lamp := _mat(Color("ffc46b"))
+		lamp.emission_enabled = true
+		lamp.emission = Color("ff9d2e")
+		for x in [-12, 0, 12]:
+			_part(side, _box(Vector3(0.9, 1.4, 0.6)), Vector3(x, 7, -HALF + 0.3), lamp)
+			_part(side, _box(Vector3(1.3, 0.25, 0.9)), Vector3(x, 7.85, -HALF + 0.4), pillar)
 	_part(self, _box(Vector3(HALF * 2, 1, HALF * 2)), Vector3(0, -DEPTH - 0.5, 0), _mat(Color("9a6508"), 0.4))
 
 func _coins() -> void:
@@ -261,6 +295,10 @@ func _duck() -> void:
 	_part(duck, _cyl(0.06, 1.7, 8), Vector3(0.95, -0.1, -0.45), wood, Vector3.ONE, Vector3(0.55, 0, 0))  # cane
 	_part(duck, ball, Vector3(0.95, 0.63, -0.0), gold, Vector3.ONE * 0.24)
 
+	for part in duck.get_children():
+		var skin := (part as MeshInstance3D).material_override as StandardMaterial3D
+		skin.rim_enabled = true  # reads against the gold
+		skin.rim = 0.6
 	var dark := _mat(Color(0.1, 0.05, 0.0, 0.55))
 	dark.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	dark.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -319,6 +357,12 @@ func _ui() -> void:
 	hud.add_theme_constant_override("outline_size", 8)
 	hud.add_theme_color_override("font_outline_color", Color.BLACK)
 	layer.add_child(hud)
+	goals = Label.new()
+	goals.position = Vector2(24, 100)
+	goals.add_theme_font_size_override("font_size", 22)
+	goals.add_theme_constant_override("outline_size", 6)
+	goals.add_theme_color_override("font_outline_color", Color.BLACK)
+	layer.add_child(goals)
 	popup = Label.new()
 	popup.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	popup.offset_top = 150
@@ -336,6 +380,7 @@ func _card(title: String, text: String, buttons: Array) -> void:
 	set_physics_process(false)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	hud.visible = false
+	goals.visible = false
 	if pads:
 		pads.visible = false
 	popup.text = ""
@@ -379,7 +424,7 @@ func _splash_screen() -> void:
 	_menu()
 
 func _menu() -> void:
-	_card("STERLING", "Best $%d" % best, [["Play", _first_play], ["How to play", _how_to]] + _quit())
+	_card("STERLING", "Best $%d" % best + ("\nEverything pays x%.1f" % (1.0 + 0.1 * level) if level > 0 else ""), [["Play", _first_play], ["How to play", _how_to]] + _quit())
 
 # A browser tab cannot be quit from inside.
 func _quit() -> Array:
@@ -399,6 +444,7 @@ func _play() -> void:
 	overlay = null
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	hud.visible = true
+	goals.visible = true
 	set_physics_process(true)
 
 # Phones: the duck swims by itself, drag to steer, three buttons on the right.
@@ -486,7 +532,7 @@ func _input(e: InputEvent) -> void:
 
 # Points count double during a Gold Rush.
 func _pay(points: int) -> int:
-	var paid := points * (2 if rush > 0.0 else 1)
+	var paid := int(points * (1.0 + 0.1 * level)) * (2 if rush > 0.0 else 1)
 	score += paid
 	return paid
 
@@ -498,6 +544,54 @@ func _bump() -> void:
 		rush = 8.0
 		_say("GOLD RUSH!", "hoop")
 		popup_left = 1.8
+		_did("rush")
+
+func _new_missions() -> void:
+	missions = []
+	for i in 3:
+		var m: Array = MISSIONS[(level + i) % MISSIONS.size()]
+		missions.append([m[0], m[1], m[2].replace("#", str(m[1]))])
+	_show_missions()
+
+func _show_missions() -> void:
+	var lines := PackedStringArray()
+	for m in missions:
+		lines.append("Done: %s" % m[2] if m[1] <= 0 else "%s%s" % [m[2], "  (%d to go)" % m[1] if m[1] > 1 else ""])
+	goals.text = "\n".join(lines)
+
+func _did(kind: String) -> void:
+	for m in missions:
+		if m[0] == kind and m[1] > 0:
+			m[1] -= 1
+			if m[1] == 0:
+				level += 1
+				_say("MISSION DONE: pays x%.1f" % (1.0 + 0.1 * level), "hoop")
+				popup_left = 2.0
+				_save()
+	_show_missions()
+
+func _save() -> void:
+	if scripted:
+		return
+	var save := ConfigFile.new()
+	save.set_value("s", "level", level)
+	save.set_value("s", "gems", gems_ever)
+	save.set_value("s", "chapter", chapter)
+	save.save("user://save.cfg")
+
+# The clock ran out: count the gems and tell the next part of the story, if it is due.
+func _end_round() -> void:
+	ended = true
+	gems_ever += round_gems
+	if chapter < STORY.size() and gems_ever >= STORY[chapter][0]:
+		var part: Array = STORY[chapter]
+		chapter += 1
+		_save()
+		if not scripted:
+			await get_tree().create_timer(2.5).timeout
+			_card(part[1], part[2], [["Swim again", func(): get_tree().reload_current_scene()]])
+	else:
+		_save()
 
 func _squash(size: Vector3) -> void:
 	var tw := duck.create_tween()
@@ -516,7 +610,14 @@ func _land(speed: float) -> void:
 	if air > 0.7:
 		paid = _pay(int(air * 300.0) * combo)
 		big = "BIG AIR +%d" % paid
+		_did("air")
+	var turns := int(absf(spin) / TAU + 0.15)
+	spin = 0.0
 	if steep > 0.6:
+		_did("clean")
+		if turns > 0:
+			big = "SPIN +%d" % _pay(500 * turns * combo)
+			_did("spin")
 		vel *= 1.2
 		_squash(Vector3(0.75, 0.8, 1.35))
 		_say("CLEAN! " + big if big != "" else "CLEAN DIVE", "gem")
@@ -548,23 +649,28 @@ func _physics_process(dt: float) -> void:
 		_autopilot(dt)
 	_step(dt)
 
-# Swim at the nearest hoop, stay shallow on the way, then leap.
+# Dive, turn toward a hoop with room to line up, come up fast and leap.
 func _autopilot(dt: float) -> void:
 	var p := duck.position
 	var to := Vector3.INF
 	for h in hoops:
-		if h.position.distance_to(p) < to.distance_to(p):
+		var flat := Vector2(h.position.x - p.x, h.position.z - p.z).length()
+		if flat > 9.0 and h.position.distance_to(p) < to.distance_to(p):
 			to = h.position
+	if to == Vector3.INF:
+		to = hoops[0].position
 	var d := to - p
 	mouse_turn = clampf(wrapf(atan2(-d.x, -d.z) - yaw, -PI, PI), -2.4 * dt, 2.4 * dt)
-	held = {KEY_W: true}
-	if Vector2(d.x, d.z).length() < 11.0 or p.y < -3.0:
-		held[KEY_SPACE] = true
-	elif p.y > -2.0:
-		held[KEY_SHIFT] = true
+	if p.y < -3.5:
+		diving = false
+	elif p.y > 0.0 and vel.y < 0.0:
+		diving = true
+	held = {KEY_W: true, KEY_SHIFT if diving else KEY_SPACE: true}
 
 func _step(dt: float) -> void:
 	if time_left <= 0.0:
+		if not ended:
+			_end_round()
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		popup.text = ""
 		wake.emitting = false
@@ -608,6 +714,9 @@ func _step(dt: float) -> void:
 		p.y = -DEPTH + 1.0
 		vel.y = 0.0
 	duck.position = p
+	# Hard steering in mid-air twirls him.
+	if not inside and p.y > 0.6 and absf(turn / dt) > 1.5:
+		spin += signf(turn) * 11.0 * dt
 	if inside != (p.y < 0.0):
 		if inside:
 			_squash(Vector3(0.85, 1.1, 1.2))
@@ -626,7 +735,7 @@ func _step(dt: float) -> void:
 	popup.modulate.a = clampf(popup_left * 2.0, 0.0, 1.0)
 	cam.fov = lerpf(cam.fov, 68.0 + minf(speed, 24.0) * 0.8, minf(1.0, 4.0 * dt))
 	var pitch := clampf(atan2(vel.y, Vector2(vel.x, vel.z).length()), -1.2, 1.2) if speed > 1.0 else 0.0
-	duck.rotation = Vector3(lerp_angle(duck.rotation.x, pitch, minf(1.0, 8.0 * dt)), yaw, lerpf(duck.rotation.z, clampf(turn / dt * 0.18, -0.6, 0.6) + sin(t * 9.0) * 0.06, minf(1.0, 8.0 * dt)))
+	duck.rotation = Vector3(lerp_angle(duck.rotation.x, pitch, minf(1.0, 8.0 * dt)), yaw + spin, lerpf(duck.rotation.z, clampf(turn / dt * 0.18, -0.6, 0.6) + sin(t * 9.0) * 0.06, minf(1.0, 8.0 * dt)))
 	combo_left -= dt
 	if combo_left <= 0.0:
 		combo = 1
@@ -649,6 +758,8 @@ func _step(dt: float) -> void:
 			sounds["gem"].pitch_scale = 1.0 + combo * 0.08
 			_say("GEM +%d" % _pay(500 * combo), "gem")
 			_bump()
+			round_gems += 1
+			_did("gem")
 			_splash(g.position)
 			time_left += 2.0
 			_place(g)
@@ -659,6 +770,7 @@ func _step(dt: float) -> void:
 			_say("HOOP +%d" % _pay(1000 * combo), "hoop")
 			_buzz(30)
 			_bump()
+			_did("hoop")
 			time_left += 6.0
 			_splash(h.position)
 			_move_hoop(h)
@@ -674,6 +786,13 @@ func _step(dt: float) -> void:
 	coin_mat.set_shader_parameter("duck", p)
 	coin_mat.set_shader_parameter("eye", cam.position)
 	coin_mat.set_shader_parameter("splash_age", splash_age)
+	trail_left -= dt
+	if trail_left <= 0.0:
+		trail_left = 0.12
+		trail.insert(0, p if absf(p.y) < 1.2 else Vector3(999, 0, 999))
+		if trail.size() > 8:
+			trail.resize(8)
+		coin_mat.set_shader_parameter("trail", trail)
 	hud.text = "$%d%s   %ds" % [score, "   x%d" % combo if combo > 1 else "", ceili(time_left)]
 	if rush > 0.0:
 		hud.text += "   GOLD RUSH %d" % ceili(rush)
@@ -711,11 +830,25 @@ func _selftest() -> void:
 	vel = Vector3(0, -1, -12)
 	_land(vel.length())
 	var flop := combo == 1 and vel.length() < 6.0
+	level = 0
+	_new_missions()
+	for i in 3:
+		_did("hoop")
+	var quest := level == 1
+	level = 0
+	air = 0.0
+	spin = TAU
+	vel = Vector3(0, -10, -1)
+	var before := score
+	_land(vel.length())
+	var twirl := score - before > 500
+	rush = 0.0
 	combo = 4
 	rushed = false
 	_bump()
+	level = 0
 	var gold := rush > 0.0 and _pay(10) == 20
-	print("PASS" if dived and leapt and back and score > 0 and clean and flop and gold else "FAIL %s %s %s %d %s %s %s" % [dived, leapt, back, score, clean, flop, gold])
+	print("PASS" if dived and leapt and back and score > 0 and clean and flop and gold and quest and twirl else "FAIL %s %s %s %d %s %s %s %s %s" % [dived, leapt, back, score, clean, flop, gold, quest, twirl])
 	get_tree().quit()
 
 # --shot=dir saves a surface, a leap and an underwater frame.
