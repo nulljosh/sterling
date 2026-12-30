@@ -2,3 +2,4 @@
 *.avi
 dist/
 .wrangler/
+build/

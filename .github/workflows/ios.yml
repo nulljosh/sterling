@@ -1,0 +1,56 @@
+name: ios
+on: workflow_dispatch
+permissions: { contents: read }
+env: { GV: "4.7.2" }
+jobs:
+  app:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Godot and iOS template
+        run: |
+          B=https://github.com/godotengine/godot-builds/releases/download/$GV-stable
+          T="$HOME/Library/Application Support/Godot/export_templates/$GV.stable"
+          mkdir -p "$T" build/ios
+          curl -fsSL -o g.zip $B/Godot_v$GV-stable_macos.universal.zip
+          curl -fsSL -o t.zip $B/Godot_v$GV-stable_export_templates.tpz
+          unzip -q g.zip -d "$RUNNER_TEMP"
+          unzip -qj t.zip templates/ios.zip templates/version.txt -d "$T"
+          rm g.zip t.zip
+      - name: Xcode project
+        run: |
+          G="$RUNNER_TEMP/Godot.app/Contents/MacOS/Godot"
+          sed -i '' "s/^application\/version=.*/application\/version=\"$GITHUB_RUN_NUMBER\"/" export_presets.cfg
+          "$G" --headless --path . --import
+          "$G" --headless --path . --export-release iOS build/ios/Sterling.ipa 2>&1 | tee export.log || true
+          if grep -E "SCRIPT ERROR|export.*failed" export.log; then exit 1; fi
+          test -d build/ios/Sterling.xcodeproj
+      - name: Unsigned archive
+        run: |
+          export DEVELOPER_DIR=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          A="$RUNNER_TEMP/app.xcarchive"
+          xcodebuild archive -quiet -project build/ios/Sterling.xcodeproj -scheme Sterling -configuration Release \
+            -destination generic/platform=iOS -archivePath "$A" CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO
+          mkdir -p out box
+          ditto "$A/Products/Applications" box/Payload
+          ditto -c -k box out/iOS.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: store-ios, path: out }
+  pictures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq xvfb libgl1-mesa-dri
+          curl -fsSL -o g.zip https://github.com/godotengine/godot-builds/releases/download/$GV-stable/Godot_v$GV-stable_linux.x86_64.zip
+          unzip -q g.zip -d "$RUNNER_TEMP"
+          G="$RUNNER_TEMP/Godot_v$GV-stable_linux.x86_64"
+          "$G" --headless --path . --import
+          for s in iphone:2622x1206 ipad:2752x2064; do
+            out="$PWD/shots/${s%:*}"; mkdir -p "$out"
+            timeout 600 xvfb-run -a -s "-screen 0 ${s#*:}x24" "$G" --path . --audio-driver Dummy --resolution ${s#*:} -- --shot="$out"
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: pictures, path: shots }

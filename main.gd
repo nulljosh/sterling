@@ -44,6 +44,7 @@ var gems_ever := 0
 var chapter := 0
 var round_gems := 0
 var ended := false
+var over := 0.0  # seconds since the clock ran out
 var diving := true  # which half of a leap the autopilot is on
 var scripted := not OS.get_cmdline_user_args().is_empty()  # tests and footage never save
 
@@ -79,6 +80,9 @@ func _ready() -> void:
 	_gems()
 	_hoops()
 	_ui()
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--shot="):
+			touch = true  # store pictures show the phone controls
 	if touch:
 		_pads()
 	sounds = {"gem": _tone(880, 1320, 0.18), "hoop": _tone(520, 1560, 0.4), "splash": _tone(180, 60, 0.22)}
@@ -424,11 +428,28 @@ func _splash_screen() -> void:
 	_menu()
 
 func _menu() -> void:
-	_card("STERLING", "Best $%d" % best + ("\nEverything pays x%.1f" % (1.0 + 0.1 * level) if level > 0 else ""), [["Play", _first_play], ["How to play", _how_to]] + _quit())
+	_card("STERLING", "Best $%d" % best + ("\nEverything pays x%.1f" % (1.0 + 0.1 * level) if level > 0 else ""), [["Play", _first_play], ["How to play", _how_to], ["Privacy", _privacy]] + _quit())
 
-# A browser tab cannot be quit from inside.
+func _privacy() -> void:
+	OS.shell_open("https://sterling.jaybulb.com/privacy")
+
+# A browser tab cannot be quit from inside, and iPhones apps are not meant to be.
 func _quit() -> Array:
-	return [] if OS.has_feature("web") else [["Quit", get_tree().quit]]
+	return [] if OS.has_feature("web") or OS.has_feature("ios") else [["Quit", get_tree().quit]]
+
+# Left, top, right and bottom to keep clear of the notch and home bar.
+func _safe() -> Vector4:
+	if not OS.has_feature("ios"):
+		return Vector4.ZERO
+	var screen := Vector2(DisplayServer.window_get_size())
+	var area := DisplayServer.get_display_safe_area()
+	var k := get_viewport().get_visible_rect().size / screen
+	return Vector4(area.position.x * k.x, area.position.y * k.y, maxf(screen.x - area.end.x, 0.0) * k.x, maxf(screen.y - area.end.y, 0.0) * k.y)
+
+# A call or a swipe away pauses the round.
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT and touch and not scripted and not overlay and hud and time_left > 0.0:
+		_card("Paused", "", [["Resume", _play], ["How to play", _how_to]] + _quit())
 
 func _first_play() -> void:
 	if best == 0:
@@ -470,9 +491,12 @@ func _pads() -> void:
 func _place_pads() -> void:
 	pads.visible = not overlay
 	var view := get_viewport().get_visible_rect().size
+	var safe := _safe()
 	for p in PADS:
-		pads.get_node(p[1]).position = view + p[2]
-	pads.get_node("II").position = Vector2(view.x - 140, 20)
+		pads.get_node(p[1]).position = view + p[2] - Vector2(safe.z, safe.w)
+	pads.get_node("II").position = Vector2(view.x - 140 - safe.z, 20 + safe.y)
+	hud.position = Vector2(24 + safe.x, 16 + safe.y)
+	goals.position = Vector2(24 + safe.x, 100 + safe.y)
 
 func _touch(e: InputEvent) -> void:
 	if overlay:
@@ -483,7 +507,7 @@ func _touch(e: InputEvent) -> void:
 			held.erase(fingers.get(e.index))
 			fingers.erase(e.index)
 			return
-		if time_left <= 0.0:
+		if time_left <= 0.0 and over > 1.0:  # a steering finger must not skip the score
 			get_tree().reload_current_scene()
 		if pads.get_node("II").get_rect().has_point(e.position):
 			_card("Paused", "", [["Resume", _play], ["How to play", _how_to]] + _quit())
@@ -679,7 +703,8 @@ func _step(dt: float) -> void:
 			var f := FileAccess.open("user://best", FileAccess.WRITE)
 			f.store_32(best)
 		hud.text = "Time! $%d   Best $%d\n%s to swim again." % [score, best, "Tap" if touch else "Press R"]
-		if _down([KEY_R]):
+		over += dt
+		if over > 1.0 and _down([KEY_R]):
 			get_tree().reload_current_scene()
 		return
 	t += dt
@@ -858,6 +883,7 @@ func _shot(dir: String) -> void:
 	for s in shots:
 		_run(s[1], s[2])
 		for i in 4:
+			_place_pads()
 			await get_tree().process_frame
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png("%s/%s.png" % [dir, s[0]])
